@@ -1,4 +1,4 @@
-# Harness Gemini UI 开源前端工程 (`src152/ui`)
+# Harness Gemini UI 开源前端工程 (`app/ui`)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.12-339933.svg)](../package.json)
@@ -12,15 +12,15 @@
 
 - **开源许可协议**：本前端工程及所属仓库采用标准 **MIT License**（`Copyright (c) 2026 Harness Gemini Contributors`），允许自由使用、复制、修改、合并、发布与二次分发（涉及的上游组件归属声明详见 [`../THIRD-PARTY-NOTICES.md`](../THIRD-PARTY-NOTICES.md)）。
 - **告别压缩黑盒 Bundle**：彻底替代早期单行混淆压缩的 `dist/assets/index-BWW8q4t7.js` 与 `dist/assets/index-BbYfWXft.css`，将全部 React 19 视图组件、SSE 流式状态机、内置浏览器面板、扩展工作台模块及分层 CSS 还原为结构清晰、命名语义化的可读源码。
-- **零外部构建器依赖**：无需额外安装庞大复杂的打包器（无外部 Vite / Webpack 编译锁死），仅依赖 Node.js（`>= 22.12`）内置标准库即可通过 `npm run build:ui` 一键同步生成生产目录 `src152/dist/`，并通过 `npm run verify:ui` 完成全链路静态审计与视觉规范校验。
+- **零外部构建器依赖**：无需额外安装庞大复杂的打包器（无外部 Vite / Webpack 编译锁死），仅依赖 Node.js（`>= 22.12`）内置标准库即可通过 `npm run build:ui` 一键同步生成生产目录 `app/dist/`，并通过 `npm run verify:ui` 完成全链路静态审计与视觉规范校验。
 - **现代开源极简美学**：遵循「通透留白、柔和圆角、温润护眼配色、1px 细腻描边替代厚重阴影」的视觉准则，支持多套可热切换主题皮肤，100% 保留原有快捷键、多模态对话、Agent Teams 看板、对话地图与内置浏览器能力。
 
 ---
 
-## 2. `src152/ui/` 目录结构说明
+## 2. `app/ui/` 目录结构说明
 
 ```text
-src152/ui/
+app/ui/
 ├── index.html                # 前端 HTML 入口模板（遵循 CSP script-src 'self'，外部 ESM 加载）
 ├── LICENSE                   # 标准 MIT 开源许可证
 ├── README.md                 # 前端二次开发与主题定制指南（本文档）
@@ -72,7 +72,7 @@ src152/ui/
 ├── vendor/                   # 本地化前端运行时依赖封装（React 19、Lucide 图标、Markdown/KaTeX 等离线 ESM）
 ├── assets/                   # 静态资源（KaTeX 数学字体、品牌字标、provider-brands 供应商图标等）
 └── scripts/                  # 纯 Node.js 内置模块实现的构建与校验工具
-    ├── build.mjs             # 一键构建脚本：将 src152/ui/ 组装输出至 src152/dist/
+    ├── build.mjs             # 一键构建脚本：将 app/ui/ 组装输出至 app/dist/
     └── verify-ui.mjs         # 自动化校验脚本：开源合规、资源完整性、JS 语法与 CSS 视觉规则审计
 ```
 
@@ -92,22 +92,22 @@ node -v
 ### 3.2 日常修改工作流
 
 1. **修改核心界面布局与 React 组件**
-   - 前往 `src152/ui/src/` 编辑对应的 ES Module 组件文件（例如侧边栏会话列表、欢迎页卡片、消息气泡渲染、底部输入器或内置浏览器视口组件）。
+   - 前往 `app/ui/src/` 编辑对应的 ES Module 组件文件（例如侧边栏会话列表、欢迎页卡片、消息气泡渲染、底部输入器或内置浏览器视口组件）。
 2. **修改工作空间扩展面板**
-   - 前往 `src152/ui/modules/` 编辑独立功能脚本（如 `conversation-map.js`、`team-panel.js`、`model-selector.js`、`file-changes.js` 等），并在 `src152/ui/styles/modules/` 中调整同名 CSS 样式。
+   - 前往 `app/ui/modules/` 编辑独立功能脚本（如 `conversation-map.js`、`team-panel.js`、`model-selector.js`、`file-changes.js` 等），并在 `app/ui/styles/modules/` 中调整同名 CSS 样式。
 3. **修改全局配色、圆角、留白与阴影策略**
-   - 前往 `src152/ui/styles/tokens.css` 与 `src152/ui/styles/themes.css` 编辑 `:root` 设计令牌与 `[data-skin="..."]` 皮肤规则。
+   - 前往 `app/ui/styles/tokens.css` 与 `app/ui/styles/themes.css` 编辑 `:root` 设计令牌与 `[data-skin="..."]` 皮肤规则。
 
-### 3.3 一键构建生成 `src152/dist/`
+### 3.3 一键构建生成 `app/dist/`
 
-每次修改完 `src152/ui/` 下的源码或样式后，在 `src152/` 目录下运行：
+每次修改完 `app/ui/` 下的源码或样式后，在 `src/` 目录下运行：
 
 ```powershell
 cd .\app
 npm run build:ui
 ```
 
-该命令执行 `node ui/scripts/build.mjs`，自动清理旧版压缩黑盒产物并将最新的可读模块化代码、分层样式表、16 个扩展模块样式、KaTeX 字体与图标资源完整同步至 `src152/dist/`。
+该命令执行 `node ui/scripts/build.mjs`，自动清理旧版压缩黑盒产物并将最新的可读模块化代码、分层样式表、16 个扩展模块样式、KaTeX 字体与图标资源完整同步至 `app/dist/`。
 
 ### 3.4 运行自动化完整性校验
 
@@ -126,32 +126,31 @@ node ui/scripts/verify-ui.mjs --json
 
 `verify-ui.mjs` 会自动执行以下 6 大类检查（任一未通过均以非 `0` 退出码报错）：
 - 三级 `LICENSE` 文件存在且符合标准 MIT 协议；
-- `src152/package.json` 包含 `"license": "MIT"`、`"build:ui"` 与 `"verify:ui"` 脚本且保留全部核心依赖；
-- `src152/ui/` 源码目录结构与文档齐全；
-- `src152/dist/index.html` 引用的全部本地 `.js` / `.mjs` / `.css` 资源（及 CSS `@import` 链）在 `src152/dist/` 中真实存在且非空，满足桌面端 `smoke.mjs` 所需的 `#root`、ESM 入口与 KaTeX `.woff2` 字体魔数校验；
-- 对 `src152/ui/` 与 `src152/dist/` 下全部 `.js` / `.mjs` 文件执行并发 `node --check` 语法校验；
+- `src/package.json` 包含 `"license": "MIT"`、`"build:ui"` 与 `"verify:ui"` 脚本且保留全部核心依赖；
+- `app/ui/` 源码目录结构与文档齐全；
+- `app/dist/index.html` 引用的全部本地 `.js` / `.mjs` / `.css` 资源（及 CSS `@import` 链）在 `app/dist/` 中真实存在且非空，满足桌面端 `smoke.mjs` 所需的 `#root`、ESM 入口与 KaTeX `.woff2` 字体魔数校验；
+- 对 `app/ui/` 与 `app/dist/` 下全部 `.js` / `.mjs` 文件执行并发 `node --check` 语法校验；
 - 校验 `workspace-tabs.css` 与 `conversation-map.css` 已包含针对 `#hg-cmap-tab > span` / `.hg-cmap-tab > span` 的透明无阴影重置规则及 `.hg-map-card` 无阴影规则。
 
-### 3.5 重新打包 Windows 桌面安装包 (`build201.ps1`)
+### 3.5 Windows 打包
 
-当 `npm run build:ui` 与 `npm run verify:ui` 全部通过后，可在仓库根目录调用打包脚本生成全新的 Windows x64 NSIS 安装程序：
+在仓库根目录安装依赖并构建 UI 后执行：
 
 ```powershell
-# Run from the repository root
+npm ci
+npm ci --prefix app
+npm run build:ui
+npm run verify:ui
 npm run build:win
 ```
 
-打包流程说明：
-- `build201.ps1` 会进入 `installer/` 目录，调用 `electron-builder` 读取 `installer/builder-201.json`；
-- 自动将 `src152/`（含最新的 `dist/**/*`）与离线 `electron-dist/` 封装为桌面安装包；
-- 构建产物输出路径：`installer/out201/Harness-Gemini-2.0.1-win-x64.exe`；
-- 构建日志与退出码分别保存在 `installer/build-201.log` 与 `installer/build-201.exit`（值为 `0` 代表打包成功）。
+输出位于 `release/`；使用 npm 下载的 Electron，不依赖维护者的本机路径。
 
 ---
 
 ## 4. 二次开发关键架构契约（必读）
 
-为确保桌面端安全沙箱与自动化冒烟测试（`src152/desktop/smoke.mjs`）100% 通过，二次开发时请遵守以下契约：
+为确保桌面端安全沙箱与自动化冒烟测试（`app/desktop/smoke.mjs`）100% 通过，二次开发时请遵守以下契约：
 
 1. **严格的 CSP 外部脚本策略（禁内联 Script）**
    - 本地服务启用了 `default-src 'self'; script-src 'self'` 响应头。请勿在 `index.html` 中添加任何内联 `<script>...</script>` 代码块或 `onclick="..."` 内联事件，所有脚本均须通过外部 `.js` / `.mjs` 文件加载。
@@ -166,7 +165,7 @@ npm run build:win
 
 ## 5. 设计系统与主题令牌（Design System & Theme Tokens）
 
-Harness Gemini 前端全面采用 **CSS 自定义属性（CSS Custom Properties）** 驱动视觉表现（定义于 `src152/ui/styles/tokens.css` 与 `themes.css`）。所有核心组件与扩展面板均通过语义令牌取色，严禁硬编码刺眼纯黑阴影或突兀色值。
+Harness Gemini 前端全面采用 **CSS 自定义属性（CSS Custom Properties）** 驱动视觉表现（定义于 `app/ui/styles/tokens.css` 与 `themes.css`）。所有核心组件与扩展面板均通过语义令牌取色，严禁硬编码刺眼纯黑阴影或突兀色值。
 
 ### 5.1 核心 CSS 令牌速查表
 
@@ -214,7 +213,7 @@ Harness Gemini 前端全面采用 **CSS 自定义属性（CSS Custom Properties�
 
 只需三步即可为 Harness Gemini 添加专属主题皮肤（以新增 `nord-mist` 极地雾蓝皮肤为例）：
 
-**第 1 步：在 `src152/ui/styles/themes.css` 中声明皮肤变量**
+**第 1 步：在 `app/ui/styles/themes.css` 中声明皮肤变量**
 
 ```css
 html[data-skin="nord-mist"],
@@ -258,12 +257,12 @@ html[data-skin="nord-mist"],
 
 **第 2 步：在前端皮肤列表配置中注册皮肤项**
 
-在 `src152/ui/src/` 的设置/皮肤定义模块中，将 `{ id: 'nord-mist', name: '极地雾蓝', subtitle: '清冷护眼雾面蓝灰配色' }` 加入可选皮肤数组（若后端 `shared/` 或 `server/` 有皮肤白名单校验，同步将该 `id` 加入允许列表）。
+在 `app/ui/src/` 的设置/皮肤定义模块中，将 `{ id: 'nord-mist', name: '极地雾蓝', subtitle: '清冷护眼雾面蓝灰配色' }` 加入可选皮肤数组（若后端 `shared/` 或 `server/` 有皮肤白名单校验，同步将该 `id` 加入允许列表）。
 
 **第 3 步：构建并验证**
 
 ```powershell
-cd src152
+cd src
 npm run build:ui
 npm run verify:ui
 ```

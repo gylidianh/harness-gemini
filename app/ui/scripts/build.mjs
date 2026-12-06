@@ -4,7 +4,7 @@
  * License: MIT
  *
  * Pure Node.js (>= 22) build script using only built-in modules (`node:fs`, `node:path`, `node:url`).
- * Assembles the readable open-source frontend (`src152/ui/`) into `src152/dist/`:
+ * Assembles the readable open-source frontend (`src/ui/`) into `src/dist/`:
  *  - `ui/index.html`             -> `dist/index.html`
  *  - `ui/vendor/*.js`            -> `dist/vendor/*.js`
  *  - `ui/src/*.js`               -> `dist/src/*.js` (rewriting `../modules/xxx.js` -> `../xxx.js`
@@ -25,8 +25,8 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const scriptsDir = path.dirname(__filename);
 const uiDir = path.resolve(scriptsDir, '..');
-const src152Dir = path.resolve(uiDir, '..');
-const defaultDistDir = path.join(src152Dir, 'dist');
+const srcDir = path.resolve(uiDir, '..');
+const defaultDistDir = path.join(srcDir, 'dist');
 
 const LEGACY_BLACKBOX_ASSETS = [
   'index-BWW8q4t7.js',
@@ -93,7 +93,7 @@ async function copyDirectoryRecursive(srcDir, destDir, skipFileNames = new Set()
 }
 
 function rewriteSrcModuleImports(sourceText) {
-  // In `src152/ui/src/*.js`, extension factories are imported from `../modules/<name>.js`
+  // In `src/ui/src/*.js`, extension factories are imported from `../modules/<name>.js`
   // so IDE navigation inside `ui/` resolves directly to `ui/modules/<name>.js`.
   // In `dist/`, extension modules live at root (`dist/<name>.js`), so `dist/src/*.js`
   // imports `../<name>.js` to guarantee a single ESM module instance across the app.

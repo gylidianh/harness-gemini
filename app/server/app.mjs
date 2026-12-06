@@ -13,7 +13,8 @@ import {
   ATTACHMENT_BODY_LIMIT, MAX_INLINE_IMAGE_MESSAGES, MAX_INLINE_IMAGE_TOTAL_BYTES,
   inlineImagesForTurn, resolveMessageAttachments, saveAttachment,
 } from './attachments.mjs';
-import { completion, isInterrupted, listModels } from './provider.mjs';
+import { classifyImageModel, completion, fetchGeneratedImageBytes, generateImagesApi, isInterrupted, listModels, protocolOf } from './provider.mjs';
+import { filterToolResult, invalidToolDiagnostic, RESEND_TOOL_PROMPT } from './tool-arguments.mjs';
 import { AGENT_TOOLS, browserAddress, ApprovalManager, BROWSER_TOOL_NAMES, COMPUTER_TOOL_NAMES, approvalSummary, executeTool, planToolExecution } from './tools.mjs';
 import { QuestionManager, normalizeQuestionAnswer } from './questions.mjs';
 import { TeamConfigurationManager } from './team-configurations.mjs';
@@ -890,7 +891,7 @@ export async function createApp({ dataDir = path.join(PROJECT_ROOT, 'data'), def
         await publishMetrics();
         await checkpoint();
       };
-      const mediaReply = async ({ model, messages, tools, streaming, imageRequest = false }) => {
+      const mediaReply = async ({ model, messages, tools, streaming, imageRequest = false, settingsOverride = null, imageGenerationTool = false, bufferText = false }) => {
         let firstText = true;
         // Keep the exact reasoning for this provider reply. The session's display text spans
         // several tool rounds, so replaying that aggregate would attach other rounds' thinking.
@@ -898,6 +899,7 @@ export async function createApp({ dataDir = path.join(PROJECT_ROOT, 'data'), def
         const reqStartedAt = Date.now();
         let firstTokenAt = null;
         const markFirstToken = () => { if (firstTokenAt === null) firstTokenAt = Date.now(); };
+        const effectiveSettings = settingsOverride ?? settings;
         tracker.beginRequest({ image: imageRequest });
         await publishMetrics(true);
         const filter = new MediaTextFilter({
@@ -905,9 +907,11 @@ export async function createApp({ dataDir = path.join(PROJECT_ROOT, 'data'), def
           onText: async text => {
             if (text) markFirstToken();
             tracker.addText(text);
-            if (firstText && assistant.text && !assistant.text.endsWith('\n')) await append('\n\n');
-            firstText = false;
-            await append(text);
+            if (!bufferText) {
+              if (firstText && assistant.text && !assistant.text.endsWith('\n')) await append('\n\n');
+              firstText = false;
+              await append(text);
+            }
           },
           onArtifact: async artifact => {
             tracker.markImageOutput();
@@ -925,14 +929,17 @@ export async function createApp({ dataDir = path.join(PROJECT_ROOT, 'data'), def
           markFirstToken();
           reasoningThisRound += text;
           tracker.addReasoning(text);
-          assistant.reasoning += text;
-          await sse.send('reasoning_delta', { id: assistant.id, text });
+          if (!bufferText) {
+            assistant.reasoning += text;
+            await sse.send('reasoning_delta', { id: assistant.id, text });
+          }
           await publishMetrics();
         };
         try {
           const result = await completion({
-            settings: imageRequest ? { ...settings, reasoningEffort: '' } : settings,
+            settings: imageRequest ? { ...effectiveSettings, reasoningEffort: '' } : effectiveSettings,
             model, messages, tools, stream: streaming, signal,
+            imageRequest, imageGenerationTool,
             onText: text => filter.write(text), onReasoning,
             // 1.2.6-image-usage: an image request is a separate one-message call; its usage says
             // nothing about how full this conversation's window is.
@@ -992,11 +999,218 @@ export async function createApp({ dataDir = path.join(PROJECT_ROOT, 'data'), def
           throw error;
         }
       };
-      const generateImage = async prompt => {
+      const generateImage = async (prompt, { referenceImages = [] } = {}) => {
         const imageModel = modelForMode(settings, 'image');
-        const result = await mediaReply({ model: imageModel, messages: [{ role: 'user', content: prompt }], streaming: false, imageRequest: true });
-        if (!result.artifacts.length) throw new Error('图片模型没有返回可识别的图片文件；仅文字或占位链接不代表生成成功。');
-        return { text: result.text, artifacts: result.artifacts };
+        const protocol = protocolOf(settings);
+        const kind = classifyImageModel(imageModel);
+        const promptText = String(prompt ?? '').trim() || (referenceImages.length ? '请根据参考图生成图片。' : '');
+        const imageMessages = [{
+          role: 'user',
+          content: referenceImages.length ? [{ type: 'text', text: promptText }, ...referenceImages] : promptText,
+        }];
+        const isFatalImageError = error => Boolean(
+          signal.aborted
+          || error?.name === 'AbortError'
+          || error?.permanent === true
+          || error?.status === 401
+          || error?.status === 403
+          || (error?.status === 429 && error?.httpRetry !== true),
+        );
+        const isEndpointFallbackError = error => {
+          const status = error?.status;
+          if ([404, 405, 501].includes(status)) return true;
+          if (![400, 422].includes(status)) return false;
+          return /not a chat model|chat[ /_-]?completions|images\/generations|unsupported.*(?:endpoint|route|path|tool|image_generation|model)|unknown.*(?:tool|endpoint|route)|invalid.*(?:tool|endpoint|url)|does not support.*(?:image_generation|chat|images|responses)|tool type.*image_generation|not supported on this endpoint/i.test(String(error?.message ?? ''));
+        };
+        const recordArtifact = async artifact => {
+          tracker.markImageOutput();
+          assistant.artifacts.push(artifact);
+          await sse.send('artifact', artifact);
+          await checkpoint(true);
+        };
+        const materializeRemoteImages = async (rawText, existingArtifacts = []) => {
+          let text = String(rawText ?? '');
+          const saved = [...existingArtifacts];
+          const failures = [];
+          const seen = new Set();
+          const remoteUrls = [];
+          for (const match of text.matchAll(/!\[[^\]]*\]\(\s*<?(https?:\/\/[^\s)>]+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/gi)) {
+            const url = match[1];
+            if (url && !seen.has(url)) { seen.add(url); remoteUrls.push(url); }
+          }
+          for (const url of remoteUrls) {
+            if (saved.length >= 8) break;
+            try {
+              const bytes = await fetchGeneratedImageBytes(url, settings, signal);
+              const artifact = await artifacts.saveBytes(bytes);
+              await recordArtifact(artifact);
+              saved.push(artifact);
+              text = text.split(url).join(artifact.url);
+            } catch (error) {
+              if (signal.aborted) throw error;
+              failures.push(safeError(error, settings.apiKey));
+            }
+          }
+          return { text, artifacts: saved, failures };
+        };
+        const runImagesApiAttempt = async () => {
+          const reqStartedAt = Date.now();
+          tracker.beginRequest({ image: true });
+          await publishMetrics(true);
+          try {
+            const apiResult = await generateImagesApi({
+              settings: { ...settings, reasoningEffort: '' },
+              model: imageModel,
+              prompt: promptText,
+              referenceImages,
+              signal,
+              onUsage: report => tracker.recordUsage(report),
+            });
+            const saved = [];
+            const failures = [];
+            for (const item of apiResult.images ?? []) {
+              if (saved.length >= 8) break;
+              try {
+                let artifact;
+                if (item.ref.startsWith('data:image/')) artifact = await artifacts.save(item.ref);
+                else if (/^https?:\/\//i.test(item.ref)) {
+                  const bytes = await fetchGeneratedImageBytes(item.ref, settings, signal);
+                  artifact = await artifacts.saveBytes(bytes);
+                } else artifact = await artifacts.saveBase64(item.ref);
+                await recordArtifact(artifact);
+                saved.push(artifact);
+              } catch (error) {
+                if (signal.aborted) throw error;
+                failures.push(safeError(error, settings.apiKey));
+              }
+            }
+            const text = saved.map(artifact => `![image](${artifact.url})`).join('\n\n');
+            tracker.finishRequest(apiResult);
+            recordModelCall({
+              querySource: 'image', modelId: imageModel, status: 'completed',
+              startedAt: reqStartedAt, completedAt: Date.now(),
+              timeToFirstTokenMs: null,
+              finishReason: apiResult.finishReason, toolCallCount: 0,
+              usage: apiResult.usage, messages: imageMessages, tools: [], text, reasoning: '',
+              toolCalls: [], imageRequest: true,
+            });
+            await publishMetrics(true);
+            return { text, artifacts: saved, revisedPrompts: apiResult.revisedPrompts ?? [], failures };
+          } catch (error) {
+            tracker.finishRequest();
+            recordModelCall({
+              querySource: 'image', modelId: imageModel,
+              status: signal.aborted ? 'cancelled' : 'error',
+              startedAt: reqStartedAt, completedAt: Date.now(),
+              timeToFirstTokenMs: null, usage: null, messages: imageMessages, tools: [], text: '', reasoning: '',
+              toolCalls: [], imageRequest: true,
+            });
+            await publishMetrics(true);
+            throw error;
+          }
+        };
+        const runResponsesToolAttempt = async () => {
+          const result = await mediaReply({
+            model: imageModel,
+            messages: imageMessages,
+            streaming: true,
+            imageRequest: true,
+            imageGenerationTool: true,
+            settingsOverride: { ...settings, protocol: 'responses', reasoningEffort: '' },
+            bufferText: true,
+          });
+          const materialized = await materializeRemoteImages(result.text, result.artifacts);
+          return { ...result, ...materialized };
+        };
+        const runChatAttempt = async () => {
+          const result = await mediaReply({
+            model: imageModel,
+            messages: imageMessages,
+            streaming: protocol === 'responses',
+            imageRequest: true,
+            imageGenerationTool: protocol === 'responses',
+            bufferText: true,
+          });
+          const materialized = await materializeRemoteImages(result.text, result.artifacts);
+          return { ...result, ...materialized };
+        };
+        const commitSuccess = async outcome => {
+          if (run.mode === 'image' && outcome.text) await append(outcome.text);
+          return {
+            text: outcome.text,
+            artifacts: outcome.artifacts,
+            ...(outcome.revisedPrompts?.length ? { revisedPrompt: outcome.revisedPrompts[0] } : {}),
+          };
+        };
+
+        let lastText = '';
+        let remoteFailures = [];
+        let responsesFailure = '';
+
+        if (kind === 'images') {
+          let imagesError = null;
+          try {
+            const outcome = await runImagesApiAttempt();
+            if (outcome.artifacts.length) return commitSuccess(outcome);
+            remoteFailures = outcome.failures ?? [];
+          } catch (error) {
+            if (isFatalImageError(error) || !isEndpointFallbackError(error) || protocol === 'anthropic') throw error;
+            imagesError = error;
+          }
+          if (protocol !== 'anthropic') {
+            try {
+              const fallback = await runChatAttempt();
+              if (fallback.artifacts.length) return commitSuccess(fallback);
+              lastText = fallback.text || '';
+              if (fallback.failures?.length) remoteFailures = fallback.failures;
+            } catch (fallbackError) {
+              if (isFatalImageError(fallbackError)) throw fallbackError;
+              if (imagesError) throw imagesError;
+              throw fallbackError;
+            }
+          }
+        } else if (kind === 'responses-tool' && protocol !== 'anthropic') {
+          try {
+            const outcome = await runResponsesToolAttempt();
+            if (outcome.artifacts.length) return commitSuccess(outcome);
+            lastText = outcome.text || '';
+            if (outcome.imageGenError) responsesFailure = outcome.imageGenError;
+            if (outcome.failures?.length) remoteFailures = outcome.failures;
+          } catch (error) {
+            if (isFatalImageError(error)) throw error;
+            responsesFailure = safeError(error, settings.apiKey);
+            if (protocol === 'responses' && !isEndpointFallbackError(error)) throw error;
+          }
+          if (protocol === 'chat') {
+            try {
+              const fallback = await runChatAttempt();
+              if (fallback.artifacts.length) return commitSuccess(fallback);
+              if (fallback.text) lastText = fallback.text;
+              if (fallback.failures?.length) remoteFailures = fallback.failures;
+            } catch (fallbackError) {
+              if (isFatalImageError(fallbackError)) throw fallbackError;
+            }
+          }
+          if (run.mode === 'image' && lastText) await append(lastText);
+          const detail = responsesFailure ? `（尝试 OpenAI Responses API 时上游返回：${responsesFailure}）` : '';
+          throw new Error(`图片模型「${imageModel}」没有返回可识别的图片文件。该 GPT 对话/推理模型需要上游支持 OpenAI Responses API 的 image_generation 工具才能生图${detail}；如果当前中转站不支持该工具，请在「设置 → 生图模型」中改填专门的生图模型（例如 gpt-image-1、gpt-image-1.5 或 gemini-2.5-flash-image）。`);
+        } else {
+          try {
+            const outcome = await runChatAttempt();
+            if (outcome.artifacts.length) return commitSuccess(outcome);
+            lastText = outcome.text || '';
+            if (outcome.failures?.length) remoteFailures = outcome.failures;
+          } catch (error) {
+            if (isFatalImageError(error) || protocol !== 'chat' || !isEndpointFallbackError(error)) throw error;
+            const fallback = await runImagesApiAttempt();
+            if (fallback.artifacts.length) return commitSuccess(fallback);
+            if (fallback.failures?.length) remoteFailures = fallback.failures;
+          }
+        }
+
+        if (run.mode === 'image' && lastText) await append(lastText);
+        const failureNote = remoteFailures.length ? `（图片链接下载或校验失败：${remoteFailures[0]}）` : '';
+        throw new Error(`图片模型没有返回可识别的图片文件；仅文字或占位链接不代表生成成功。${failureNote}`);
       };
       /**
        * One compaction: the older rounds of the conversation are replaced by a model-written
@@ -1184,7 +1398,7 @@ export async function createApp({ dataDir = path.join(PROJECT_ROOT, 'data'), def
             : `压缩未完成：${outcome.error ?? '请稍后重试。'}对话历史保持原样。`);
         completedNormally = true;
       } else if (run.mode === 'image') {
-        await generateImage(run.text);
+        await generateImage(run.text, { referenceImages: imageMap.get(user.id)?.parts ?? [] });
         completedNormally = true;
       } else {
         const rounds = settings.maxToolRounds;
@@ -1200,6 +1414,7 @@ export async function createApp({ dataDir = path.join(PROJECT_ROOT, 'data'), def
         const readGuard = new ReadGuard();
         // 1.9.3：开关打开时，动手改文件的工具要排在 team_run 之后，所以本轮记一个标记。
         let teamStarted = false;
+        let invalidOnlyReplies = 0; // Finite recovery even when ordinary tool rounds are unlimited.
         for (let round = 0; rounds === 0 || round < rounds; round++) {
           checkAbort(signal);
           if (round > 0) await refreshExternalTools();
@@ -1239,7 +1454,7 @@ export async function createApp({ dataDir = path.join(PROJECT_ROOT, 'data'), def
                   await sse.send('notice', { id: assistant.id, message: '本轮工具结果较多，已把 ' + trimmed + ' 条较早的工具结果在后续请求中缩短为摘录，以免超出上下文窗口。', kind: 'info' });
                 }
               }
-              result = await mediaReply({ model, messages: history, tools: availableTools, streaming: true });
+              result = filterToolResult(await mediaReply({ model, messages: history, tools: availableTools, streaming: true }));
               toolImages.afterRequest();
               await pdfPipeline.markSent();
               // 1.3.3-fix2: a relay that ends the stream early with a normal finish sends nothing at all;
@@ -1247,7 +1462,7 @@ export async function createApp({ dataDir = path.join(PROJECT_ROOT, 'data'), def
               // 1.3.7: thinking without any answer text is the same case. The child already retried it
               // (incompleteReply calls that an empty round); the parent ended the turn there instead, so
               // the reader was left with a thinking bubble and no answer.
-              if (!resumed && !result.toolCalls?.length && !String(result.text ?? '').trim() && !result.artifacts?.length && emptyRetries < MAX_EMPTY_REPLY_RETRIES) {
+              if (!resumed && !result.toolCalls?.length && !result.invalidToolCalls?.length && !String(result.text ?? '').trim() && !result.artifacts?.length && emptyRetries < MAX_EMPTY_REPLY_RETRIES) {
                 emptyRetries += 1;
                 const wait = EMPTY_REPLY_BACKOFF_MS[Math.min(emptyRetries - 1, EMPTY_REPLY_BACKOFF_MS.length - 1)];
                 // 1.3.6: an empty reply used to leave no trace anywhere, so this kind of failure could
@@ -1286,6 +1501,22 @@ export async function createApp({ dataDir = path.join(PROJECT_ROOT, 'data'), def
               resume += 1;
             }
           }
+          // Validate before persisting any tool_calls or creating approval/execution cards.
+          const invalidDiagnostic = invalidToolDiagnostic(result.invalidToolCalls, result.finishReason);
+          if (invalidDiagnostic) {
+            await sse.send('notice', { id: assistant.id, message: invalidDiagnostic, kind: 'info' });
+            await append((assistant.text && !assistant.text.endsWith('\n') ? '\n\n' : '') + invalidDiagnostic);
+            result.text = [result.text, invalidDiagnostic].filter(Boolean).join('\n\n');
+            if (!result.toolCalls.length) {
+              invalidOnlyReplies += 1;
+              if (invalidOnlyReplies > 4) throw new Error('模型连续 5 次返回非法工具参数，已停止自动重试；这些调用均未执行。请检查模型或网关后再继续。');
+              history.push({ role: 'assistant', content: result.text, ...(result.reasoning ? { reasoning: result.reasoning } : {}) });
+              history.push({ role: 'user', content: RESEND_TOOL_PROMPT });
+              await checkpoint(true);
+              continue;
+            }
+          }
+          invalidOnlyReplies = 0;
           if (!result.toolCalls.length) {
             // 1.3.0: after a resume the reply already has text from before the break; an empty
             // continuation means the model had nothing left to add, not that nothing came back.
@@ -1314,17 +1545,16 @@ export async function createApp({ dataDir = path.join(PROJECT_ROOT, 'data'), def
             completedNormally = true;
             break;
           }
-          history.push({ role: 'assistant', content: result.text || null, ...(result.reasoning ? { reasoning: result.reasoning } : {}), tool_calls: result.toolCalls.map(call => ({ ...call, function: { ...call.function, arguments: contextText(call.function.arguments) } })), ...(result.thinkingBlocks?.length ? { thinking_blocks: result.thinkingBlocks } : {}) });
+          history.push({ role: 'assistant', content: result.text || null, ...(result.reasoning ? { reasoning: result.reasoning } : {}), tool_calls: result.toolCalls, ...(result.thinkingBlocks?.length ? { thinking_blocks: result.thinkingBlocks } : {}) });
           // Every call in the round is announced before any of them runs: the reader sees all the
           // cards at once, and a delegation can start while the parent keeps working on its own
           // calls from the same round.
           const roundCalls = [];
           for (const call of result.toolCalls) {
             checkAbort(signal);
-            let args;
-            // 1.3.3-fix2: arguments cut by the output limit are never run; the model is asked to resend them.
-            let cut = false;
-            try { args = JSON.parse(call.function.arguments || '{}'); } catch { args = null; cut = result.finishReason === 'length'; }
+            // Shared filtering guarantees an object; required fields still use normal tool validation.
+            const args = JSON.parse(call.function.arguments);
+            const cut = false;
             const tool = { id: randomUUID(), name: call.function.name, status: 'pending', args: displayArgs(args), textOffset: assistant.text.length, reasoningOffset: assistant.reasoning.length };
             assistant.tools.push(tool);
             await sse.send('tool', tool);
@@ -2065,6 +2295,8 @@ export async function createApp({ dataDir = path.join(PROJECT_ROOT, 'data'), def
             const modelToolText = contextText(JSON.stringify(roundResults.get(item.call.id)));
             history.push({ role: 'tool', tool_call_id: item.call.id, content: ['ext_read_pdf', 'record_pdf_pages'].includes(item.tool.name) ? modelToolText : modelToolText.slice(0, 110_000) });
           }
+          // Diagnostics are plain text, and only follow the complete valid tool-result group.
+          if (invalidDiagnostic) history.push({ role: 'user', content: RESEND_TOOL_PROMPT });
           // The captures follow the tool results as one user turn carrying real image parts. Every
           // supported protocol accepts an image on a user turn, so the model sees the picture no
           // matter which one this connection speaks. Each is also saved as an artifact, so the
@@ -2097,7 +2329,7 @@ export async function createApp({ dataDir = path.join(PROJECT_ROOT, 'data'), def
           }
           // The tool results are now part of the next request, so the reported occupancy grows.
           const finalPdfAnswers = roundCalls.map(item => roundResults.get(item.call.id)?.finalAnswer).filter(text => typeof text === 'string' && text.trim());
-          if (finalPdfAnswers.length && roundCalls.length && roundCalls.every(item => item.tool.name === 'record_pdf_pages')
+          if (!invalidDiagnostic && finalPdfAnswers.length && roundCalls.length && roundCalls.every(item => item.tool.name === 'record_pdf_pages')
             && roundCalls.every(item => roundResults.get(item.call.id)?.complete === true) && !pdfPipeline.hasPendingPages()) {
             await append((result.text?.trim() ? '\n\n' : '') + finalPdfAnswers.join('\n\n'));
             completedNormally = true;

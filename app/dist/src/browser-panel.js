@@ -1493,12 +1493,16 @@ export function BrowserPanel({
       return;
     }
     let rafId;
+    let active = true;
     let lastSentJson = '';
+    let lastSendPromise = Promise.resolve(null);
+    const revealTasks = new Map();
 
-    const syncViewport = () => {
+    // Forced sends are not deduplicated: their IPC completion is the reveal barrier.
+    const syncViewport = async (force = false) => {
       const frame = frameRef.current;
       const canvas = canvasRef.current;
-      if (!frame || !canvas) return;
+      if (!active || !frame || !canvas) return null;
 
       const frameRect = frame.getBoundingClientRect();
       const clipRect = computeClippedBounds({
@@ -1518,7 +1522,7 @@ export function BrowserPanel({
       };
 
       const visible = Boolean(
-        hasValidPage &&
+        stateRef.current.url && !stateRef.current.error &&
           !blocked &&
           !document.hidden &&
           rectsIntersect(frameRect, clipRect) &&
@@ -1536,22 +1540,90 @@ export function BrowserPanel({
       };
 
       const serialized = JSON.stringify(payload);
-      if (serialized !== lastSentJson) {
+      if (force === true || serialized !== lastSentJson) {
         lastSentJson = serialized;
         lastViewportSentRef.current = payload;
-        bridge.setViewport(payload).catch(() => {});
+        lastSendPromise = Promise.resolve(bridge.setViewport(payload)).then(result => {
+          if (result?.error || !active) return null;
+          return payload;
+        }, () => { if (lastSentJson === serialized) lastSentJson = ''; return null; });
       }
+      return lastSendPromise;
     };
 
     const scheduleSync = () => {
       cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(syncViewport);
+      if (active) rafId = requestAnimationFrame(() => { void syncViewport(); });
     };
 
     const forceResync = () => {
       lastSentJson = '';
       scheduleSync();
     };
+
+    const revealCanvas = async (request) => {
+      if (!request || typeof request.id !== 'string') return;
+      if (revealTasks.has(request.id)) return;
+      const task = { deadline: Date.now() + 900, cancelled: false, completed: false };
+      revealTasks.set(request.id, task);
+      const complete = async () => {
+        if (task.completed) return;
+        task.completed = true;
+        try { await bridge.completeCanvasReveal?.(request.id); } catch { /* Host may be closing. */ }
+      };
+      task.complete = complete;
+      const current = () => active && !task.cancelled && Date.now() < task.deadline
+        && !blocked && !document.hidden && stateRef.current.activeTabId === request.tabId
+        && Boolean(stateRef.current.url && !stateRef.current.error)
+        && canvasRef.current === canvasEl && frameRef.current === frameEl
+        && canvasEl.isConnected !== false && frameEl.isConnected !== false;
+      const bounded = promise => new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('画布布局等待超时。')), Math.max(1, task.deadline - Date.now()));
+        Promise.resolve(promise).then(value => { clearTimeout(timer); resolve(value); }, error => { clearTimeout(timer); reject(error); });
+      });
+      // rAF can be suspended by window state. A short fallback bounds every layout wait.
+      const layoutFrame = () => new Promise(resolve => {
+        let frameId;
+        const timer = setTimeout(() => { cancelAnimationFrame(frameId); resolve(); }, 60);
+        frameId = requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
+      });
+      const geometry = () => {
+        const frame = frameEl.getBoundingClientRect();
+        const canvasClip = computeClippedBounds({ rect: canvasEl.getBoundingClientRect(), clientWidth: canvasEl.clientWidth, clientHeight: canvasEl.clientHeight, clientLeft: canvasEl.clientLeft, clientTop: canvasEl.clientTop });
+        const x = Math.max(0, canvasClip.x); const y = Math.max(0, canvasClip.y);
+        const clip = { x, y, width: Math.max(0, Math.min(window.innerWidth, canvasClip.x + canvasClip.width) - x), height: Math.max(0, Math.min(window.innerHeight, canvasClip.y + canvasClip.height) - y) };
+        return { frame, clip, x: frame.x + request.x * frame.width, y: frame.y + request.y * frame.height };
+      };
+      try {
+        if (!['x', 'y'].every(key => Number.isFinite(request[key]) && request[key] >= 0 && request[key] <= 1) || !current()) return;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (!current()) return;
+          const g = geometry();
+          if (g.frame.width <= 1 || g.frame.height <= 1 || g.clip.width <= 2 || g.clip.height <= 2 || isOccludedByOverlay(g.clip)) return;
+          const mx = Math.min(8, g.clip.width / 4); const my = Math.min(8, g.clip.height / 4);
+          const dx = g.x < g.clip.x + mx ? g.x - g.clip.x - mx : g.x > g.clip.x + g.clip.width - mx ? g.x - g.clip.x - g.clip.width + mx : 0;
+          const dy = g.y < g.clip.y + my ? g.y - g.clip.y - my : g.y > g.clip.y + g.clip.height - my ? g.y - g.clip.y - g.clip.height + my : 0;
+          if (!dx && !dy) break;
+          // Only the outer canvas scroll offsets change; never page size, mode or zoom.
+          canvasEl.scrollTo({ left: Math.max(0, Math.min(canvasEl.scrollWidth - canvasEl.clientWidth, canvasEl.scrollLeft + dx)), top: Math.max(0, Math.min(canvasEl.scrollHeight - canvasEl.clientHeight, canvasEl.scrollTop + dy)), behavior: 'instant' });
+          await bounded(layoutFrame());
+          await bounded(layoutFrame());
+        }
+        if (!current()) return;
+        cancelAnimationFrame(rafId);
+        const applied = await bounded(syncViewport(true));
+        if (!applied?.visible || !current()) return;
+        const g = geometry();
+        if (g.x < g.clip.x || g.y < g.clip.y || g.x >= g.clip.x + g.clip.width || g.y >= g.clip.y + g.clip.height) return;
+      } catch { /* Failure must still release the host's bounded nonce waiter. */ }
+      finally {
+        revealTasks.delete(request.id);
+        await complete();
+      }
+    };
+    const canvasEl = canvasRef.current;
+    const frameEl = frameRef.current;
+    const unsubscribeReveal = typeof bridge.onCanvasReveal === 'function' ? bridge.onCanvasReveal(revealCanvas) : null;
 
     const resizeObserver = new ResizeObserver(forceResync);
     resizeObserver.observe(canvasRef.current);
@@ -1565,14 +1637,20 @@ export function BrowserPanel({
       attributeFilter: ['aria-modal', 'open', 'hidden', 'class', 'style'],
     });
 
-    const canvasEl = canvasRef.current;
     canvasEl.addEventListener('scroll', scheduleSync, { passive: true });
     window.addEventListener('resize', forceResync);
     window.visualViewport?.addEventListener('resize', forceResync);
     document.addEventListener('visibilitychange', forceResync);
-    syncViewport();
+    void syncViewport();
 
     return () => {
+      active = false;
+      unsubscribeReveal?.();
+      for (const task of revealTasks.values()) {
+        task.cancelled = true;
+        void task.complete();
+      }
+      revealTasks.clear();
       cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
       mutationObserver.disconnect();

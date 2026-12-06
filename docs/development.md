@@ -1,6 +1,6 @@
 # 源码与开发
 
-对应 Harness Gemini 2.0.5。返回 [项目首页](../README.md)。
+对应 Harness Gemini 2.0.9。返回 [项目首页](../README.md)。
 
 ## 包含哪些内容
 
@@ -9,14 +9,15 @@ app/
   desktop/       Electron 主进程、预加载、浏览器、通知与桌宠
   server/        本地 HTTP 服务、模型请求、存储、工具与技能
   shared/        桌面端与服务端共用逻辑
-  dist/          已构建的基础界面和可读的新增 UI 模块
+  dist/          由 app/ui/ 生成的可读前端产物
+  ui/            完整可编辑前端与构建脚本
   build/         应用图标
   third-party/   第三方许可与来源说明
 tools/           开发启动、校验与打包工具
 tests/           使用独立临时数据的服务测试
 ```
 
-应用文件与已发布的 2.0.5 程序归档一致。`SOURCE-MANIFEST.json` 保存原始文件的 SHA-256，不包含本机路径；依赖通过锁文件安装，`node_modules` 不入库。
+运行模块与已发布的 2.0.9 程序归档逐文件核验一致；package.json 的构建脚本在打包时会被工具剔除，源码保留开发脚本。`SOURCE-MANIFEST.json` 保存发布源码的 SHA-256 与归档比对结果，不包含本机路径；依赖通过锁文件安装，`node_modules` 不入库。
 
 前端源码在 `app/ui/`：从仓库根目录执行 `npm run build:ui --prefix app` 生成 `app/dist/`。
 
@@ -29,7 +30,7 @@ git clone https://github.com/gylidianh/harness-gemini.git
 cd harness-gemini
 ```
 
-`v1.3.10` 标签在源码上传前已发布，保持原样；已发布的 `v1.4.4` 和本次 `v2.0.5` 标签都指向对应源码。
+`v1.3.10` 标签在源码上传前已发布，保持原样；已发布的 `v1.4.4` 和本次 `v2.0.9` 标签都指向对应源码。
 
 ## 环境与安装
 
@@ -44,7 +45,7 @@ npm ci
 npm ci --prefix app
 ```
 
-根目录安装 Electron 和打包工具，`app/` 安装程序依赖。Electron 安装过程可能需要下载运行时。
+根目录安装 Electron 和打包工具（44.7.2），`app/` 安装程序依赖。Electron 安装过程可能需要下载运行时。
 
 ## 开发运行
 
@@ -77,7 +78,7 @@ npm test
 ```
 
 - `check` 检查源码中的本机路径、疑似凭据、意外数据文件和 JavaScript 语法。
-- `verify:release` 比对应用文件与已发布 2.0.5 归档的校验值。代码修改后出现差异是预期结果。
+- `verify:release` 比对应用文件与 2.0.9 发布源码清单的校验值。代码修改后出现差异是预期结果。
 - `test` 启动独立临时服务，验证版本、界面资源、配置掩码和会话创建，不请求外部模型。
 
 可在 Windows 上运行 `npm run smoke:desktop` 做桌面集成自检。结果保存在独立 `.local-data/smoke-*/report.json`。桌宠置顶等检查受桌面环境影响；应查看具体检查结果，不能把部分通过当作全部通过。
@@ -97,3 +98,13 @@ npm run build:win
 不提交配置、密钥、会话、日志、工作文件、依赖目录或本机开发脚本。截图只能使用演示数据。自动扫描不能代替提交前审阅。
 
 保留 `app/THIRD-PARTY-NOTICES.md`、`app/third-party/` 及 `app/dist/provider-brands/` 中的许可与来源说明。项目代码采用 MIT 许可（见根目录 LICENSE），不为第三方代码或商标新增授权。
+
+## 2.0.9 浏览器与联网回归
+
+```powershell
+npm run test:network
+npm run test:browser
+npm run test:chromium
+```
+
+Chromium 测试使用 npm 安装的 Electron，测试窗口均隐藏，使用隔离临时目录；不会加载个人配置。测试产生的报告只在本机保存，不应上传未经脱敏的原始日志。

@@ -21,3 +21,9 @@ settings.json.bak
 sessions/
 deleted-sessions/
 artifacts/
+
+coverage/
+*.zip
+*.exe
+*.blockmap
+*.report.json

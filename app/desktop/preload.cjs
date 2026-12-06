@@ -4,6 +4,8 @@ const { contextBridge, ipcRenderer, webFrame } = require('electron');
 const OPEN_SESSION_CHANNEL = 'harness:open-completed-session';
 const BROWSER_COMMAND_CHANNEL = 'harness:browser-command';
 const BROWSER_STATE_CHANNEL = 'harness:browser-state';
+const BROWSER_CANVAS_REVEAL_CHANNEL = 'harness:browser-canvas-reveal';
+const BROWSER_CANVAS_REVEAL_COMPLETE_CHANNEL = 'harness:browser-canvas-reveal-complete';
 const COPY_IMAGE_CHANNEL = 'harness:copy-image';
 const REVEAL_API_KEY_CHANNEL = 'harness:reveal-api-key';
 // Private main-to-preload message only; never expose setters to page JavaScript.
@@ -17,6 +19,38 @@ const subscribers = new Set();
 let pendingSessionId;
 const browserSubscribers = new Set();
 let lastBrowserState;
+const canvasRevealSubscribers = new Set();
+const pendingCanvasReveals = new Map();
+
+function completeCanvasReveal(id) {
+  if (typeof id !== 'string' || !UUID.test(id) || !pendingCanvasReveals.has(id)) return Promise.resolve(false);
+  clearTimeout(pendingCanvasReveals.get(id));
+  pendingCanvasReveals.delete(id);
+  return ipcRenderer.invoke(BROWSER_CANVAS_REVEAL_COMPLETE_CHANNEL, id).then(result => result === true, () => false);
+}
+
+// These messages are sent only by the host to this app preload, never to a guest.
+// Do not forward Electron's event, raw IPC, or a nonce not issued by the host.
+ipcRenderer.on(BROWSER_CANVAS_REVEAL_CHANNEL, (_event, payload) => {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)
+    || Object.keys(payload).sort().join(',') !== 'id,tabId,x,y'
+    || typeof payload.id !== 'string' || !UUID.test(payload.id)
+    || typeof payload.tabId !== 'string' || !UUID.test(payload.tabId)
+    || !['x', 'y'].every(key => Number.isFinite(payload[key]) && payload[key] >= 0 && payload[key] <= 1)
+    || pendingCanvasReveals.has(payload.id) || pendingCanvasReveals.size >= 32) return;
+  const request = Object.freeze({ id: payload.id, tabId: payload.tabId, x: payload.x, y: payload.y });
+  pendingCanvasReveals.set(request.id, setTimeout(() => pendingCanvasReveals.delete(request.id), 1_500));
+  if (!canvasRevealSubscribers.size) { void completeCanvasReveal(request.id); return; }
+  for (const callback of canvasRevealSubscribers) {
+    try { Promise.resolve(callback(request)).catch(() => completeCanvasReveal(request.id)); }
+    catch { void completeCanvasReveal(request.id); }
+  }
+});
+window.addEventListener('beforeunload', () => {
+  for (const timer of pendingCanvasReveals.values()) clearTimeout(timer);
+  pendingCanvasReveals.clear();
+  canvasRevealSubscribers.clear();
+});
 
 function browserTabs(payload) {
   if (!Array.isArray(payload.tabs) || payload.tabs.length > 32) return null;
@@ -125,13 +159,21 @@ function snapshotResult(payload) {
   const viewport = payload.viewport;
   if (!viewport || typeof viewport !== 'object') return null;
   if (!['width', 'height', 'scrollX', 'scrollY', 'scrollWidth', 'scrollHeight'].every(key => Number.isInteger(viewport[key]) && Math.abs(viewport[key]) <= 10_000_000)) return null;
+  const visibleRect = viewport.visibleRect;
+  if (!visibleRect || typeof visibleRect !== 'object' || Array.isArray(visibleRect)
+    || Object.keys(visibleRect).sort().join(',') !== 'height,width,x,y'
+    || !['x', 'y', 'width', 'height'].every(key => Number.isFinite(visibleRect[key]) && visibleRect[key] >= 0 && visibleRect[key] <= 10_000_000)
+    || visibleRect.x + visibleRect.width > viewport.width + 0.001
+    || visibleRect.y + visibleRect.height > viewport.height + 0.001) return null;
   const elements = [];
   for (const element of payload.elements) {
     if (!element || typeof element !== 'object') return null;
     if (typeof element.ref !== 'string' || !/^h[1-9][0-9]{0,3}$/.test(element.ref)) return null;
     if (typeof element.role !== 'string' || element.role.length > 40 || typeof element.tag !== 'string' || element.tag.length > 20 || typeof element.name !== 'string' || element.name.length > 120) return null;
     if (!['x', 'y', 'width', 'height'].every(key => Number.isInteger(element[key]) && Math.abs(element[key]) <= 200_000)) return null;
+    if (typeof element.inPanel !== 'boolean') return null;
     elements.push(Object.freeze({
+      inPanel: element.inPanel,
       ...(typeof element.context === 'string' && element.context ? { context: element.context.slice(0, 80) } : {}),
       ...(element.modal === true ? { modal: true } : {}),
       ...(element.frame === true ? { frame: true } : {}),
@@ -154,7 +196,7 @@ function snapshotResult(payload) {
   return Object.freeze({
     extra: jsonCopy({ scroll: payload.scroll ?? null, modal: payload.modal ?? null, pendingInputs: payload.pendingInputs ?? [], visible: payload.visible === true, hiddenReason: typeof payload.hiddenReason === 'string' ? payload.hiddenReason.slice(0, 200) : '' }),
     url: payload.url, title: payload.title, truncated: payload.truncated, error: payload.error,
-    viewport: Object.freeze({ width: viewport.width, height: viewport.height, scrollX: viewport.scrollX, scrollY: viewport.scrollY, scrollWidth: viewport.scrollWidth, scrollHeight: viewport.scrollHeight }),
+    viewport: Object.freeze({ width: viewport.width, height: viewport.height, scrollX: viewport.scrollX, scrollY: viewport.scrollY, scrollWidth: viewport.scrollWidth, scrollHeight: viewport.scrollHeight, visibleRect: Object.freeze({ x: visibleRect.x, y: visibleRect.y, width: visibleRect.width, height: visibleRect.height }) }),
     elements: Object.freeze(elements),
   });
 }
@@ -758,6 +800,12 @@ contextBridge.exposeInMainWorld('harnessDesktop', Object.freeze({
     setPresentation: value => browserCommand('setPresentation', {
       mode: value?.mode, zoom: value?.zoom, viewport: { width: value?.viewport?.width, height: value?.viewport?.height },
     }),
+    onCanvasReveal(callback) {
+      if (typeof callback !== 'function') return () => {};
+      canvasRevealSubscribers.add(callback);
+      return () => canvasRevealSubscribers.delete(callback);
+    },
+    completeCanvasReveal,
     onDownloads(callback) {
       if (typeof callback !== 'function') return () => {};
       downloadSubscribers.add(callback);

@@ -1,9 +1,9 @@
 {
   "name": "harness-gemini-development",
-  "version": "2.0.5",
+  "version": "2.0.9",
   "private": true,
   "type": "module",
-  "description": "Development and packaging tools for Harness Gemini 2.0.5",
+  "description": "Development and packaging tools for Harness Gemini 2.0.9",
   "engines": {
     "node": ">=22.12"
   },
@@ -14,7 +14,12 @@
     "check": "node tools/check-source.mjs",
     "verify:release": "node tools/verify-release.mjs",
     "test": "node --test tests/*.test.mjs",
-    "build:win": "electron-builder --config electron-builder.json --win nsis --x64"
+    "build:win": "electron-builder --config electron-builder.json --win nsis --x64",
+    "build:ui": "npm run build:ui --prefix app",
+    "verify:ui": "npm run verify:ui --prefix app",
+    "test:browser": "node tests/browser-canvas-bridge.mjs",
+    "test:chromium": "node tests/browser-input-electron.cjs",
+    "test:network": "node --test tests/network-addresses.mjs"
   },
   "devDependencies": {
     "electron": "44.7.2",

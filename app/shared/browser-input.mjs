@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Semantic snapshot and native input for the built-in browser.
  *
  * The model never guesses coordinates. A snapshot registers every visible interactive
@@ -91,6 +91,42 @@ function harnessPage(req) {
       if (Number(style.opacity || 1) < 0.05) return false;
       return true;
     };
+    // Host crop and page viewport share top-level webpage CSS coordinates.
+    const intersect = (a, b) => {
+      const x = Math.max(a.x, b.x); const y = Math.max(a.y, b.y);
+      return { x, y, width: Math.max(0, Math.min(a.x + a.width, b.x + b.width) - x), height: Math.max(0, Math.min(a.y + a.height, b.y + b.height) - y) };
+    };
+    const viewportRect = { x: 0, y: 0, width: innerWidth, height: innerHeight };
+    const supplied = req.visibleRect;
+    const validCrop = supplied && ['x', 'y', 'width', 'height'].every(key => Number.isFinite(supplied[key])) && supplied.width >= 0 && supplied.height >= 0;
+    const panelRect = intersect(viewportRect, validCrop ? supplied : viewportRect);
+    const nonempty = r => r.width > 0 && r.height > 0;
+    const clippedRect = (element, base) => {
+      let clip = base;
+      for (let parent = parentOf(element), guard = 0; parent && guard++ < 100; parent = parentOf(parent)) {
+        const tag = parent.tagName && parent.tagName.toLowerCase();
+        const style = (parent.ownerDocument.defaultView || window).getComputedStyle(parent);
+        const frame = tag === 'iframe' || tag === 'frame';
+        const clipX = frame || /(hidden|clip|auto|scroll|overlay)/.test(style.overflowX || style.overflow || '');
+        const clipY = frame || /(hidden|clip|auto|scroll|overlay)/.test(style.overflowY || style.overflow || '');
+        if (!frame && (parent === parent.ownerDocument.body || parent === parent.ownerDocument.documentElement)) continue;
+        if (clipX || clipY) {
+          const r = rectOf(parent);
+          const x = r.x + (parent.clientLeft || 0); const y = r.y + (parent.clientTop || 0);
+          const width = Number.isFinite(parent.clientWidth) ? parent.clientWidth : r.width;
+          const height = Number.isFinite(parent.clientHeight) ? parent.clientHeight : r.height;
+          clip = intersect(clip, { x: clipX ? x : clip.x, y: clipY ? y : clip.y, width: clipX ? width : clip.width, height: clipY ? height : clip.height });
+        }
+      }
+      return clip;
+    };
+    const boxesOf = element => {
+      const offset = frameOffset(element);
+      const boxes = element.getClientRects ? Array.from(element.getClientRects()).slice(0, 40).map(r => ({ x: r.x + offset.x, y: r.y + offset.y, width: r.width, height: r.height })) : [];
+      return boxes.length ? boxes : [rectOf(element)];
+    };
+    const intersectionsOf = (element, base) => boxesOf(element).map(r => intersect(r, clippedRect(element, base))).filter(nonempty);
+    const inBox = (p, r) => p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height;
     const byId = (element, id) => {
       const root = element.getRootNode ? element.getRootNode() : element.ownerDocument;
       return (root && root.getElementById ? root.getElementById(id) : null) || element.ownerDocument.getElementById(id);
@@ -281,7 +317,7 @@ function harnessPage(req) {
       const modal = modals.length ? modals[modals.length - 1 - 0] : null;
       const topModal = modals.find(item => item.getAttribute('aria-modal') === 'true' || item.tagName === 'DIALOG') || modal;
       const inView = rect => !(rect.bottom < -4 || rect.right < -4 || rect.y > innerHeight + 4 || rect.x > innerWidth + 4);
-      const buckets = [[], [], []];
+      const buckets = [[], [], [], []];
       let truncated = false;
       for (const element of candidates) {
         if (!shown(element)) continue;
@@ -291,15 +327,16 @@ function harnessPage(req) {
         const rect = rectOf(element);
         const visible = inView(rect);
         const inModal = Boolean(topModal && containsComposed(topModal, element));
-        const bucket = inModal ? buckets[0] : visible ? buckets[1] : buckets[2];
-        if (bucket.length < LIMIT) bucket.push({ element, rect, role, visible, inModal });
+        const inPanel = intersectionsOf(element, panelRect).length > 0;
+        const bucket = inModal ? buckets[0] : inPanel ? buckets[1] : visible ? buckets[2] : buckets[3];
+        if (bucket.length < LIMIT) bucket.push({ element, rect, role, visible, inPanel, inModal });
         else truncated = true;
       }
-      const ordered = buckets[0].concat(buckets[1], buckets[2]);
+      const ordered = buckets[0].concat(buckets[1], buckets[2], buckets[3]);
       if (ordered.length > LIMIT) truncated = true;
       const elements = [];
       const seenNames = new Map();
-      for (const { element, rect, role, visible, inModal } of ordered.slice(0, LIMIT)) {
+      for (const { element, rect, role, visible, inPanel, inModal } of ordered.slice(0, LIMIT)) {
         const ref = 'h' + (elements.length + 1);
         const name = nameOf(element);
         const context = contextOf(element, name);
@@ -307,7 +344,7 @@ function harnessPage(req) {
         registry.map.set(ref, { el: typeof WeakRef === 'function' ? new WeakRef(element) : element, role, name: editable ? '' : name, context });
         try { element.setAttribute('data-harness-ref', ref); } catch { /* read-only node */ }
         const item = {
-          ref, role, tag: element.tagName.toLowerCase(), name,
+          ref, role, tag: element.tagName.toLowerCase(), name, inPanel,
           x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height),
         };
         if (context) item.context = context;
@@ -335,12 +372,12 @@ function harnessPage(req) {
         if (count > 1) item.duplicates = count; else delete item.nth;
       }
       const root = document.documentElement;
-      const main = scrollInfo(scrollerAt(innerWidth / 2, innerHeight / 2));
+      const main = scrollInfo(scrollerAt(panelRect.x + panelRect.width / 2, panelRect.y + panelRect.height / 2));
       const result = {
         url: location.href,
         title: typeof document.title === 'string' ? document.title.slice(0, 300) : '',
         viewport: {
-          width: innerWidth, height: innerHeight,
+          width: innerWidth, height: innerHeight, visibleRect: panelRect,
           scrollX: Math.round(scrollX), scrollY: Math.round(scrollY),
           scrollWidth: root ? root.scrollWidth : innerWidth, scrollHeight: root ? root.scrollHeight : innerHeight,
         },
@@ -372,8 +409,11 @@ function harnessPage(req) {
       }
       let rect = rectOf(element);
       out.scrolled = false;
-      if (req.scroll !== false && (rect.y < 8 || rect.bottom > innerHeight - 8 || rect.x < 8 || rect.right > innerWidth - 8)) {
-        element.scrollIntoView({ block: 'center', inline: 'center' });
+      if (!out.changed && req.scroll !== false && !intersectionsOf(element, viewportRect).length) {
+        element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+        for (let parent = parentOf(element); parent; parent = parentOf(parent)) {
+          if (parent.tagName === 'IFRAME' || parent.tagName === 'FRAME') parent.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+        }
         out.scrolled = true;
         rect = rectOf(element);
       }
@@ -381,13 +421,70 @@ function harnessPage(req) {
       out.disabled = element.disabled === true || element.getAttribute('aria-disabled') === 'true';
       out.centerX = Math.round(rect.x + rect.width / 2); out.centerY = Math.round(rect.y + rect.height / 2);
       out.left = Math.round(rect.x); out.top = Math.round(rect.y); out.width = Math.round(rect.width); out.height = Math.round(rect.height);
+      const pageBoxes = intersectionsOf(element, viewportRect);
+      const panelBoxes = intersectionsOf(element, panelRect);
+      out.inViewport = pageBoxes.length > 0;
+      out.inPanel = panelBoxes.length > 0;
+      const pageBox = pageBoxes[0];
+      if (pageBox) { out.revealX = pageBox.x + pageBox.width / 2; out.revealY = pageBox.y + pageBox.height / 2; }
+      // Client rects handle multiline links; never click a gap in a bounding box.
+      const points = [];
+      for (const box of panelBoxes) {
+        const dx = Math.min(3, box.width / 4); const dy = Math.min(3, box.height / 4);
+        for (const [x, y] of [[box.x + box.width / 2, box.y + box.height / 2], [box.x + dx, box.y + dy], [box.x + box.width - dx, box.y + dy], [box.x + dx, box.y + box.height - dy], [box.x + box.width - dx, box.y + box.height - dy]]) points.push({ x, y });
+        if (points.length >= 40) break;
+      }
+      if (req.point) points.splice(0, points.length, req.point);
+      if (points[0]) { out.pointX = points[0].x; out.pointY = points[0].y; }
       if (req.hitTest) {
-        const hit = deepHit(out.centerX, out.centerY);
-        const labelHit = hit && element.labels && Array.from(element.labels).some(label => containsComposed(label, hit));
-        out.hit = Boolean(hit && (containsComposed(element, hit) || labelHit));
-        if (!out.hit) out.covering = hit ? describe(hit) : null;
+        out.hit = false;
+        for (const p of points) {
+          if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || !panelBoxes.some(r => inBox(p, r))) continue;
+          const hit = deepHit(p.x, p.y);
+          const labelHit = hit && element.labels && Array.from(element.labels).some(label => containsComposed(label, hit));
+          if (hit && (containsComposed(element, hit) || labelHit)) { out.hit = true; out.pointX = p.x; out.pointY = p.y; break; }
+          if (!out.covering) out.covering = hit ? describe(hit) : null;
+        }
       }
       return out;
+    }
+    // Chromium may run a hover handler only while processing mouseDown. Recheck
+    // synchronously at the window capture boundary, before any target handler.
+    // This is an additional dispatch guard, not a replacement for preflight hit tests.
+    if (req.op === 'armClick') {
+      if (registry.clickGuard) registry.clickGuard.remove();
+      if (!entry || !element || !element.isConnected) return { armed: false };
+      const guard = { cancelled: false, delivered: false, reason: '' };
+      const reject = (event, reason) => {
+        guard.cancelled = true; guard.reason = reason;
+        event.preventDefault(); event.stopImmediatePropagation();
+      };
+      const listener = event => {
+        const target = deref(entry);
+        if (guard.cancelled) { reject(event, guard.reason); return; }
+        if (!target || !target.isConnected || !shown(target) || target.disabled || target.getAttribute('aria-disabled') === 'true') { reject(event, '目标已经移除、隐藏或禁用'); return; }
+        const name = nameOf(target); const role = roleOf(target); const context = contextOf(target, name);
+        if (entry.role !== role || (entry.name && entry.name !== name) || (entry.context && entry.context !== context)) { reject(event, '目标名称或所在行已经变化'); return; }
+        const offset = frameOffset(target);
+        const p = { x: event.clientX + offset.x, y: event.clientY + offset.y };
+        const hit = deepHit(p.x, p.y);
+        if (!intersectionsOf(target, panelRect).some(r => inBox(p, r)) || !hit || !containsComposed(target, hit)
+          || !containsComposed(target, event.composedPath ? event.composedPath()[0] : event.target)) { reject(event, '目标被遮挡或点击位置发生变化'); return; }
+        guard.delivered = true;
+      };
+      // Frame events do not bubble to the top window. Listen in the target's own
+      // window, while hit-testing through the top-level composed tree.
+      const view = element.ownerDocument.defaultView || window;
+      for (const kind of ['pointerdown', 'mousedown', 'click']) view.addEventListener(kind, listener, { capture: true, passive: false });
+      guard.remove = () => { for (const kind of ['pointerdown', 'mousedown', 'click']) view.removeEventListener(kind, listener, true); };
+      registry.clickGuard = guard;
+      return { armed: true };
+    }
+    if (req.op === 'clickGuard') {
+      const guard = registry.clickGuard;
+      const result = guard ? { armed: true, cancelled: guard.cancelled, delivered: guard.delivered, reason: guard.reason } : { armed: false };
+      if (req.remove && guard) { guard.remove(); registry.clickGuard = null; }
+      return result;
     }
     if (req.op === 'focus') {
       if (!element || !element.isConnected) return { focused: false };
@@ -407,7 +504,7 @@ function harnessPage(req) {
       return { found: true, password: isPassword(element), value: value == null ? null : String(value).slice(0, 4000) };
     }
     if (req.op === 'scrollProbe') {
-      const target = element && element.isConnected ? (scrollable(element) ? element : (() => { const r = rectOf(element); return scrollerAt(r.x + r.width / 2, r.y + r.height / 2); })()) : scrollerAt(req.x, req.y);
+      const target = element && element.isConnected ? (scrollable(element) ? element : (() => { const r = rectOf(element); return scrollerAt(req.x ?? (r.x + r.width / 2), req.y ?? (r.y + r.height / 2)); })()) : scrollerAt(req.x, req.y);
       registry.scrollTarget = target;
       return scrollInfo(target);
     }
@@ -440,10 +537,10 @@ export const SNAPSHOT_PAGE_SCRIPT = pageScript('snapshot');
 export const MEASURE_PAGE_SCRIPT = pageScript('measure');
 export const ACTIVE_ELEMENT_SCRIPT = pageScript('active');
 export const SCROLL_POSITION_SCRIPT = pageScript('scrollRead');
-export function resolveRefScript(ref, { hitTest = false, scroll = true } = {}) { return pageScript('resolve', { ref, hitTest, scroll }); }
+export function resolveRefScript(ref, { hitTest = false, scroll = true, visibleRect, point } = {}) { return pageScript('resolve', { ref, hitTest, scroll, visibleRect, point }); }
 export function focusRefScript(ref) { return pageScript('focus', { ref }); }
 export function valueRefScript(ref) { return pageScript('value', { ref }); }
-export function scrollProbeScript({ ref, x, y } = {}) { return pageScript('scrollProbe', ref ? { ref } : { x: x ?? 0, y: y ?? 0 }); }
+export function scrollProbeScript({ ref, x, y } = {}) { return pageScript('scrollProbe', { ...(ref ? { ref } : {}), x: x ?? 0, y: y ?? 0 }); }
 export function scrollScript(mode) { return pageScript('scrollJump', { mode: mode === 'top' ? 'top' : 'bottom' }); }
 
 const NAMED_KEYS = new Map(Object.entries({
@@ -560,73 +657,114 @@ export function valueMatches(actual, text, replace) {
  * The native input sequence. Every dependency is injected so the ordering, the coordinate
  * scaling and the honest failure modes are testable without Electron.
  */
-export function createBrowserInput({ evaluate, sendInput, insertText, measure, bounds, visible, delay }) {
-  const area = visible && visible.width > 1 && visible.height > 1 ? visible : { x: 0, y: 0, width: bounds?.width ?? 0, height: bounds?.height ?? 0 };
-  const usable = () => bounds && bounds.width > 1 && bounds.height > 1 && area.width > 1 && area.height > 1;
-  let cached;
+/** Convert the native visible crop to top-level webpage CSS coordinates. */
+export function pageVisibleRect(geometry, page) {
+  const b = geometry?.bounds; const a = geometry?.visible ?? { x: 0, y: 0, width: b?.width ?? 0, height: b?.height ?? 0 };
+  if (!b || !a || ![b.width, b.height, a.x, a.y, a.width, a.height, page?.width, page?.height].every(Number.isFinite)
+    || b.width <= 0 || b.height <= 0 || page.width <= 0 || page.height <= 0 || a.width < 0 || a.height < 0) return { x: 0, y: 0, width: 0, height: 0 };
+  const sx = b.width / page.width; const sy = b.height / page.height;
+  const x = Math.max(0, Math.min(page.width, a.x / sx)); const y = Math.max(0, Math.min(page.height, a.y / sy));
+  const right = Math.max(x, Math.min(page.width, (a.x + a.width) / sx));
+  const bottom = Math.max(y, Math.min(page.height, (a.y + a.height) / sy));
+  return { x, y, width: right - x, height: bottom - y };
+}
 
+export function createBrowserInput({ evaluate, sendInput, insertText, measure, bounds, visible, getGeometry, reveal, delay }) {
+  const geometry = () => {
+    const raw = getGeometry ? getGeometry() : { bounds, visible };
+    const b = raw?.bounds; const a = raw?.visible ?? { x: 0, y: 0, width: b?.width ?? 0, height: b?.height ?? 0 };
+    if (!b || !a || ![b.width, b.height, a.x, a.y, a.width, a.height].every(Number.isFinite) || b.width <= 1 || b.height <= 1 || a.width <= 1 || a.height <= 1) {
+      fail('内置浏览器面板当前没有显示，无法像真实用户一样操作页面。', { code: 'panel-hidden' });
+    }
+    return { bounds: { ...b }, visible: { ...a } };
+  };
+  const keyOf = g => JSON.stringify(g);
   async function ratio() {
-    if (!usable()) fail('内置浏览器面板当前没有显示，无法像真实用户一样操作页面。', { code: 'panel-hidden' });
-    if (cached) return cached;
-    const page = measure ? await measure() : await evaluate(MEASURE_PAGE_SCRIPT);
-    if (!page || typeof page !== 'object' || page.error) fail('无法测量内置浏览器中的页面，请重新加载后再试。');
-    const width = Number(page.width);
-    const height = Number(page.height);
-    if (!(width > 0) || !(height > 0)) fail('内置浏览器中的页面尺寸无效，无法定位元素。');
-    const scale = bounds.width / width;
-    if (!(scale > 0.1) || scale > 8) fail('内置浏览器的显示比例异常，无法定位元素。');
-    cached = { scale, width, height };
-    return cached;
+    // Never cache across awaits: zoom/emulation/outer scrolling can change.
+    for (let i = 0; i < 3; i++) {
+      const g = geometry();
+      const page = measure ? await measure() : await evaluate(MEASURE_PAGE_SCRIPT);
+      if (!page || typeof page !== 'object' || page.error) fail('无法测量内置浏览器中的页面，请重新加载后再试。');
+      const width = Number(page.width); const height = Number(page.height);
+      if (!(width > 0) || !(height > 0)) fail('内置浏览器中的页面尺寸无效，无法定位元素。');
+      const current = geometry();
+      if (keyOf(current) !== keyOf(g)) continue;
+      const scale = g.bounds.width / width; const scaleY = g.bounds.height / height;
+      if (!(scale > 0.05) || scale > 8 || !(scaleY > 0.05) || scaleY > 8) fail('内置浏览器的显示比例异常，无法定位元素。');
+      return { scale, scaleY, width, height, g, key: keyOf(g), area: g.visible, visibleRect: pageVisibleRect(g, { width, height }) };
+    }
+    fail('浏览器显示区域正在变化，已取消操作；请等待面板布局稳定后重试。');
   }
-
-  async function devicePoint(x, y) {
-    const { scale } = await ratio();
-    return { x: Math.round(x * scale), y: Math.round(y * scale) };
-  }
-
-  function inside(position, label) {
-    if (position.x < area.x || position.y < area.y || position.x > area.x + area.width - 1 || position.y > area.y + area.height - 1) {
-      fail(`${label}不在内置浏览器的可见区域内，请先滚动页面或调整面板大小后重试。`);
+  const toDevice = (x, y, r) => ({ x: Math.round(x * r.scale), y: Math.round(y * r.scaleY) });
+  function inside(position, label, r) {
+    const a = r ? r.area : geometry().visible;
+    if (!Number.isFinite(position.x) || !Number.isFinite(position.y) || position.x < a.x || position.y < a.y || position.x > a.x + a.width - 1 || position.y > a.y + a.height - 1) {
+      fail(label + '不在内置浏览器的可见区域内，请先滚动页面或调整面板大小后重试。');
     }
   }
-
   function targetOf(resolved, ref) {
     const target = { role: resolved.role || '', name: resolved.name || '' };
     if (ref) target.ref = ref;
     if (resolved.context) target.context = resolved.context;
     return target;
   }
-
-  async function resolveTarget(ref, { hitTest = false } = {}) {
-    const value = await evaluate(resolveRefScript(ref, { hitTest }));
+  async function resolveTarget(ref, options = {}) {
+    const value = await evaluate(resolveRefScript(ref, options));
     if (!value || typeof value !== 'object') fail('无法在内置浏览器中确认这个元素的位置。');
     if (value.error) fail(message(value.error));
     if (value.found !== true) fail('页面已经变化，这个 ref 不再对应任何元素；请重新调用 browser_snapshot 获取新的 ref。');
-    if (value.changed) fail(`ref ${ref} 对应的元素已经变了（${value.changed}），为避免点错行没有执行；请重新调用 browser_snapshot。`);
+    if (value.changed) fail('ref ' + ref + ' 对应的元素已经变了（' + value.changed + '），为避免点错行没有执行；请重新调用 browser_snapshot。');
     if (value.visible !== true) fail('这个元素当前不可见，无法操作；请重新调用 browser_snapshot 查看页面现状。');
     return value;
   }
-
-  /** Resolve, then confirm the point really lands on this element and not on a neighbour. */
-  async function aimAt(ref, label) {
-    const resolved = await resolveTarget(ref, { hitTest: true });
-    if (resolved.disabled) fail(`${label}当前处于禁用状态，操作不会有任何效果。`);
-    const position = await devicePoint(resolved.centerX, resolved.centerY);
-    inside(position, label);
-    if (resolved.hit === false) {
-      fail(`${label}（${describeTarget(targetOf(resolved, ref))}）的中心被${describeTarget(resolved.covering)}遮住，点击会落到别的元素上，已取消；请先关闭遮挡的弹层或重新调用 browser_snapshot。`);
+  const layoutKey = (v, r) => JSON.stringify([v.left, v.top, v.width, v.height, r.width, r.height, r.key]);
+  async function stableTarget(ref, { scroll = false, hitTest = true } = {}) {
+    let previous; let scrolled = false;
+    // Two equal time-separated samples; bounded for animated/smooth pages.
+    for (let i = 0; i < 12; i++) {
+      const r = await ratio();
+      const value = await resolveTarget(ref, { scroll: scroll && i === 0, hitTest, visibleRect: r.visibleRect });
+      scrolled ||= value.scrolled === true;
+      const after = await ratio();
+      const key = layoutKey(value, after);
+      if (r.key === after.key && r.width === after.width && r.height === after.height && previous === key) return { resolved: { ...value, scrolled }, r: after };
+      previous = r.key === after.key ? key : null;
+      await delay(40);
     }
-    return { resolved, position };
+    fail('元素或浏览器布局尚未稳定，已取消操作；请稍后重新调用 browser_snapshot。');
   }
-
-  async function resolvePoint(value, label) {
-    if (value.ref !== undefined) {
-      const { resolved, position } = await aimAt(value.ref, label);
-      return { position, resolved };
+  async function aimAt(ref, label, { allowScroll = true, allowReveal = true } = {}) {
+    let didScroll = false; let canvasRevealed = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      let { resolved, r } = await stableTarget(ref, { scroll: allowScroll && attempt === 0 });
+      didScroll ||= resolved.scrolled;
+      if (resolved.disabled) fail(label + '当前处于禁用状态，操作不会有任何效果。');
+      if (resolved.inPanel === false && resolved.inViewport && reveal && allowReveal) {
+        const ok = await reveal({ x: Math.max(0, Math.min(1, resolved.revealX / r.width)), y: Math.max(0, Math.min(1, resolved.revealY / r.height)) });
+        if (!ok) fail('无法将目标滚动到浏览器面板的实际可见区域，已取消操作；请调整面板大小后重试。');
+        canvasRevealed = true;
+        ({ resolved, r } = await stableTarget(ref));
+      }
+      const x = resolved.pointX ?? resolved.centerX; const y = resolved.pointY ?? resolved.centerY;
+      if (resolved.inPanel === false) fail(label + '不在内置浏览器的可见区域内，请先滚动页面或调整面板大小后重试。');
+      const position = toDevice(x, y, r);
+      inside(position, label, r);
+      // Hit-test the exact CSS point corresponding to rounded native DIP.
+      const verified = await resolveTarget(ref, { scroll: false, hitTest: true, visibleRect: r.visibleRect, point: { x: position.x / r.scale, y: position.y / r.scaleY } });
+      const final = await ratio();
+      if (layoutKey(verified, final) !== layoutKey(resolved, r) || final.key !== r.key || final.width !== r.width || final.height !== r.height) continue;
+      if (verified.hit === false) fail(label + '（' + describeTarget(targetOf(verified, ref)) + '）的可见点击点被' + describeTarget(verified.covering) + '遮住，已取消；请关闭遮挡的弹层或重新调用 browser_snapshot。');
+      inside(position, label, final);
+      return { resolved: { ...verified, scrolled: didScroll, canvasRevealed }, position, r: final };
     }
-    const position = await devicePoint(value.x, value.y);
-    inside(position, label);
-    return { position, resolved: null };
+    fail('点击前元素或面板布局发生变化，已取消操作；请重新调用 browser_snapshot。');
+  }
+  async function resolvePoint(value, label, options) {
+    if (value.ref !== undefined) return aimAt(value.ref, label, options);
+    const r = await ratio();
+    const position = toDevice(value.x, value.y, r);
+    inside(position, label, r);
+    return { position, resolved: null, r };
   }
 
   async function pressKeys(combos) {
@@ -652,36 +790,53 @@ export function createBrowserInput({ evaluate, sendInput, insertText, measure, b
     } catch { return null; }
   }
 
-  async function nativeClick(position, clickCount) {
+  async function nativeClick(target, clickCount, ref, label) {
+    let { position, r } = target;
     sendInput({ type: 'mouseMove', x: position.x, y: position.y });
-    await delay(12);
+    await delay(40);
     for (let count = 1; count <= clickCount; count++) {
-      sendInput({ type: 'mouseDown', x: position.x, y: position.y, button: 'left', clickCount: count });
-      await delay(24);
-      sendInput({ type: 'mouseUp', x: position.x, y: position.y, button: 'left', clickCount: count });
+      // Hover can open a menu; recheck after moving, before mouseDown.
+      const latest = await aimAt(ref, label, { allowScroll: false, allowReveal: false });
+      if (latest.position.x !== position.x || latest.position.y !== position.y || latest.r.key !== r.key) fail('鼠标悬停后目标或面板发生变化，已取消点击；请重新调用 browser_snapshot。');
+      ({ position, r } = latest);
+      if (keyOf(geometry()) !== r.key) fail('点击前浏览器面板发生变化，已取消操作。');
+      const armed = await evaluate(pageScript('armClick', { ref, visibleRect: r.visibleRect }));
+      if (!armed?.armed) fail('点击前目标已变化，未发送鼠标按下。');
+      let guard;
+      try {
+        if (keyOf(geometry()) !== r.key) fail('点击前浏览器面板发生变化，已取消操作。');
+        sendInput({ type: 'mouseDown', x: position.x, y: position.y, button: 'left', clickCount: count });
+        await delay(24);
+        sendInput({ type: 'mouseUp', x: position.x, y: position.y, button: 'left', clickCount: count });
+        guard = await evaluate(pageScript('clickGuard'));
+      } finally { await evaluate(pageScript('clickGuard', { remove: true })); }
+      if (guard?.cancelled) fail('鼠标派发期间目标被遮挡或已经变化，已阻止页面收到点击（' + guard.reason + '）；请重新调用 browser_snapshot。');
       if (count < clickCount) await delay(24);
     }
   }
 
   async function click({ ref, clickCount }) {
-    const { resolved: before, position } = await aimAt(ref, '这个元素');
-    await nativeClick(position, clickCount);
+    const target = await aimAt(ref, '这个元素');
+    const before = target.resolved;
+    await nativeClick(target, clickCount, ref, '这个元素');
     await delay(120);
     const after = await evaluate(resolveRefScript(ref, { scroll: false }));
     const moved = Boolean(after && after.found === true && (Math.abs((after.centerX ?? 0) - before.centerX) > 2 || Math.abs((after.centerY ?? 0) - before.centerY) > 2));
     return {
       action: 'click', ref, target: targetOf(before, ref), scrolled: before.scrolled === true,
+      canvasRevealed: before.canvasRevealed === true,
       moved, stillPresent: Boolean(after && after.found === true), hitVerified: true,
       focusedElement: await activeElement(),
     };
   }
 
   async function type({ ref, text, submit, replace }) {
-    const probe = await resolveTarget(ref);
+    const probe = await resolveTarget(ref, { scroll: false });
     if (probe.disabled) fail('这个输入框当前处于禁用状态，无法输入。');
     if (probe.editable !== true) fail('这个元素不能输入文字；如果是按钮或链接，请改用 browser_act 的 click。');
-    const { resolved: before, position } = await aimAt(ref, '这个输入框');
-    await nativeClick(position, 1);
+    const target = await aimAt(ref, '这个输入框');
+    const before = target.resolved;
+    await nativeClick(target, 1, ref, '这个输入框');
     await delay(60);
     if (replace) await pressKeys([{ key: 'A', modifiers: ['control'] }]);
     if (text) insertText(text);
@@ -728,16 +883,15 @@ export function createBrowserInput({ evaluate, sendInput, insertText, measure, b
   }
 
   async function scroll({ direction, amount, ref }) {
-    let anchor;
-    let probeArgs;
+    let anchor; let probeArgs; let r;
     if (ref !== undefined) {
-      const resolved = await resolveTarget(ref);
-      anchor = await devicePoint(resolved.centerX, resolved.centerY);
-      probeArgs = { ref };
+      const target = await aimAt(ref, '滚动位置');
+      anchor = target.position; r = target.r;
+      probeArgs = { ref, x: anchor.x / r.scale, y: anchor.y / r.scaleY };
     } else {
+      r = await ratio(); const area = r.area;
       anchor = { x: Math.round(area.x + area.width / 2), y: Math.round(area.y + area.height / 2) };
-      const { scale } = await ratio();
-      probeArgs = { x: Math.round(anchor.x / scale), y: Math.round(anchor.y / scale) };
+      probeArgs = { x: anchor.x / r.scale, y: anchor.y / r.scaleY };
     }
     const before = await evaluate(scrollProbeScript(probeArgs));
     if (!before || typeof before !== 'object') fail('无法确定要滚动的区域。');
@@ -746,7 +900,8 @@ export function createBrowserInput({ evaluate, sendInput, insertText, measure, b
     if (direction === 'top' || direction === 'bottom') {
       after = await evaluate(scrollScript(direction));
     } else {
-      inside(anchor, '滚动位置');
+      if (keyOf(geometry()) !== r.key) fail('滚动前浏览器面板发生变化，已取消操作。');
+      inside(anchor, '滚动位置', r);
       const delta = direction === 'up' ? -amount : amount;
       sendInput({ type: 'mouseWheel', x: anchor.x, y: anchor.y, deltaX: 0, deltaY: delta, wheelTicksX: 0, wheelTicksY: delta / 100, canScroll: true, hasPreciseScrollingDeltas: true });
       await delay(220);
@@ -763,17 +918,26 @@ export function createBrowserInput({ evaluate, sendInput, insertText, measure, b
   }
 
   async function drag({ from, to }) {
-    const start = await resolvePoint(from, '起点');
-    const end = await resolvePoint(to, '终点');
+    let start = await resolvePoint(from, '起点');
+    const end = await resolvePoint(to, '终点', { allowScroll: false, allowReveal: false });
+    start = await resolvePoint(from, '起点', { allowScroll: false, allowReveal: false });
+    if (start.r.key !== end.r.key) fail('拖拽端点不能同时显示在面板内，已取消操作。');
     const distance = Math.hypot(end.position.x - start.position.x, end.position.y - start.position.y);
     const steps = Math.max(6, Math.min(MAX_ACTION_POINTS, Math.ceil(distance / 24)));
     sendInput({ type: 'mouseMove', x: start.position.x, y: start.position.y });
     await delay(16);
+    const checked = await resolvePoint(from, '起点', { allowScroll: false, allowReveal: false });
+    if (checked.r.key !== start.r.key || checked.position.x !== start.position.x || checked.position.y !== start.position.y) fail('拖拽前目标位置变化，已取消操作。');
     sendInput({ type: 'mouseDown', x: start.position.x, y: start.position.y, button: 'left', clickCount: 1 });
     await delay(24);
     for (let step = 1; step <= steps; step++) {
       const x = Math.round(start.position.x + (end.position.x - start.position.x) * step / steps);
       const y = Math.round(start.position.y + (end.position.y - start.position.y) * step / steps);
+      if (keyOf(geometry()) !== start.r.key) {
+        sendInput({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+        fail('拖拽期间面板布局变化，已停止拖拽。');
+      }
+      inside({ x, y }, '拖拽路径', start.r);
       sendInput({ type: 'mouseMove', x, y, button: 'left' });
       await delay(14);
     }

@@ -16,6 +16,7 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 5;
 const MAX_ALLOWED_BYTES = 1024 * 1024 * 1024;
 const IPV6_GLOBAL_UNICAST = ipaddr.parse('2000::');
+const IPV4_BENCHMARK_NETWORK = ipaddr.parse('198.18.0.0');
 
 export function normalizeWebUrl(value) {
   boundedString(value, '网页地址', { max: 8_192 });
@@ -40,6 +41,8 @@ function blockedHostname(hostname) {
 function publicAddress(address) {
   try {
     const parsed = ipaddr.process(address);
+    // Explicitly authorized 198.18.0.0/15, including normalized IPv4-mapped IPv6.
+    if (parsed.kind() === 'ipv4' && parsed.match(IPV4_BENCHMARK_NETWORK, 15)) return true;
     return parsed.range() === 'unicast' && (parsed.kind() === 'ipv4' || parsed.match(IPV6_GLOBAL_UNICAST, 3));
   }
   catch { return false; }
@@ -77,7 +80,7 @@ async function verifiedAddress(url, { lookup, allowPrivateNetworks, signal }) {
     return { address, family: isIP(address) };
   });
   if (addresses.some(record => !record.family)) throw new HttpError(502, '目标网站返回了无效的网络地址。');
-  // Reject mixed public/private answers rather than allowing a later family choice to bypass the check.
+  // Reject any forbidden answer in a mixed set; only public or explicitly authorized addresses may pass.
   if (!allowPrivateNetworks && addresses.some(record => !publicAddress(record.address))) {
     throw new HttpError(403, '联网工具不能访问本机、私有、保留网络或云元数据地址。');
   }

@@ -19,6 +19,7 @@ import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { ANTIGRAVITY_IDENTITY, SESSION_RUNTIME_GUIDANCE } from './assistant-persona.mjs';
 import { completion, isInterrupted, protocolOf } from './provider.mjs';
+import { filterToolResult, invalidToolDiagnostic, RESEND_TOOL_PROMPT } from './tool-arguments.mjs';
 import { approvalSummary, executeTool, planToolExecution } from './tools.mjs';
 import { contextText } from './media.mjs';
 import { externalPathTargets, isExternalTool } from './external-skills.mjs';
@@ -95,14 +96,11 @@ const TOOL_CUT_PROMPT = '上一段回复达到了模型单次输出的长度上�
  * 'tool_cut': a tool call whose arguments were cut at the output limit and are not valid JSON.
  */
 export function incompleteReply(result, roundText = '') {
-  const calls = Array.isArray(result?.toolCalls) ? result.toolCalls : [];
-  if (calls.length) {
-    if (result?.finishReason !== 'length') return null;
-    const broken = calls.some(call => {
-      try { JSON.parse(call?.function?.arguments || '{}'); return false; } catch { return true; }
-    });
-    return broken ? 'tool_cut' : null;
-  }
+  const filtered = filterToolResult(result);
+  // Mixed replies execute their valid calls once; resend diagnostics follow the tool results.
+  if (filtered.toolCalls.length) return null;
+  if (filtered.invalidToolCalls.length) return result?.finishReason === 'length'
+    && filtered.invalidToolCalls.some(call => call.kind === 'json') ? 'tool_cut' : 'tool_invalid';
   if (result?.finishReason === 'length') return 'length';
   return String(roundText ?? '').trim() ? null : 'empty';
 }
@@ -374,14 +372,17 @@ export async function runSubagent({
             },
             onNotice: info => note(info.message),
           });
-          replyText = attemptText || result.text || '';
+          result = filterToolResult(result);
+          const diagnostic = invalidToolDiagnostic(result.invalidToolCalls, result.finishReason);
+          if (diagnostic) await note(diagnostic);
+          replyText = [attemptText || result.text || '', diagnostic].filter(Boolean).join('\n\n');
           replyReasoning = attemptReasoning;
           recordModelUsage?.({ querySource: 'subagent', modelId: model, status: 'completed', startedAt: attemptStartedAt, completedAt: Date.now(), timeToFirstTokenMs: attemptFirstTokenAt !== null ? Math.max(0, attemptFirstTokenAt - attemptStartedAt) : null, finishReason: result.finishReason, toolCallCount: result.toolCalls?.length ?? 0, usage: result.usage, messages, tools: roundTools, text: replyText, reasoning: replyReasoning, toolCalls: result.toolCalls });
           toolImages.afterRequest();
           await pdfPipeline.markSent();
           state.finishReason = result.finishReason ?? null;
           // A model (or relay) that calls a tool anyway on the tool-free last round is not obeyed.
-          if (lastRound && result.toolCalls?.length) result = { ...result, toolCalls: [] };
+          if (lastRound) result = { ...result, toolCalls: [], invalidToolCalls: [] };
           // 1.3.2-subagent-empty: an empty reply, or one cut at the output limit, is not the
           // child's answer. It is carried on like a broken connection, within the same budget.
           carryOn = incompleteReply(result, replyText);
@@ -414,14 +415,17 @@ export async function runSubagent({
         }
         // 1.3.2-subagent-empty: the same carry-on as above, for a reply that ended without an error.
         state.text = roundText;
-        await note(carryOn === 'empty'
+        await note(carryOn === 'tool_invalid'
+          ? '子代理返回了非法工具参数，正在请求修正（第 ' + (resume + 1) + ' / ' + MAX_ROUND_RESUMES + ' 次）…'
+          : carryOn === 'empty'
           ? '子代理收到了上游的空回复，正在重新请求（第 ' + (resume + 1) + ' / ' + MAX_ROUND_RESUMES + ' 次）…'
           : '子代理的回复达到了单次输出长度上限，正在从截断处继续（第 ' + (resume + 1) + ' / ' + MAX_ROUND_RESUMES + ' 次）…');
-        if (attemptText.trim()) messages.push({ role: "assistant", content: attemptText, ...(attemptReasoning ? { reasoning: attemptReasoning } : {}) });
-        messages.push({ role: "user", content: carryOn === 'empty' ? (lastRound ? EMPTY_LAST_ROUND_PROMPT : EMPTY_REPLY_PROMPT) : carryOn === 'tool_cut' ? TOOL_CUT_PROMPT : roundText.trim() ? LENGTH_PROMPT : THINKING_LENGTH_PROMPT });
+        if (replyText.trim()) messages.push({ role: "assistant", content: replyText, ...(attemptReasoning ? { reasoning: attemptReasoning } : {}) });
+        messages.push({ role: "user", content: carryOn === 'tool_invalid' ? RESEND_TOOL_PROMPT : carryOn === 'empty' ? (lastRound ? EMPTY_LAST_ROUND_PROMPT : EMPTY_REPLY_PROMPT) : carryOn === 'tool_cut' ? TOOL_CUT_PROMPT : roundText.trim() ? LENGTH_PROMPT : THINKING_LENGTH_PROMPT });
       }
       // 1.3.3: tool arguments that were still cut after every carry-on are never run with
       // whatever part of them parsed; the round fails and what was gathered is salvaged.
+      if (unresolved === 'tool_invalid') { state.text = ''; throw new Error('子代理连续 ' + (MAX_ROUND_RESUMES + 1) + ' 次返回非法工具参数，未执行这些调用。'); }
       if (unresolved === 'tool_cut') { state.text = ''; throw new Error('子代理连续 ' + (MAX_ROUND_RESUMES + 1) + ' 次请求工具时，参数都被单次输出长度上限截断，无法执行。'); }
       state.unresolved = unresolved;
       tracker.finishRequest({ usage: result.usage, toolCalls: result.toolCalls }, own);
@@ -442,7 +446,7 @@ export async function runSubagent({
         role: 'assistant',
         content: replyText || null,
         ...(replyReasoning ? { reasoning: replyReasoning } : {}),
-        tool_calls: result.toolCalls.map(call => ({ ...call, function: { ...call.function, arguments: contextText(call.function.arguments) } })),
+        tool_calls: result.toolCalls,
         ...(result.thinkingBlocks?.length ? { thinking_blocks: result.thinkingBlocks } : {}),
       });
       const pdfOutcomes = [];
@@ -453,8 +457,7 @@ export async function runSubagent({
       const roundSeen = new Set();
       for (const call of result.toolCalls) {
         checkAbort(signal);
-        let args;
-        try { args = JSON.parse(call.function.arguments || '{}'); } catch { args = null; }
+        const args = JSON.parse(call.function.arguments);
         const step = { id: randomUUID(), name: call.function.name, status: 'running', args, output: null, approvalId: null };
         state.steps.push(step);
         await publish(true);
@@ -609,12 +612,13 @@ export async function runSubagent({
           roundImages.push({ message: { role: 'user', content }, track: true });
         }
       }
+      if (result.invalidToolCalls?.length) messages.push({ role: 'user', content: RESEND_TOOL_PROMPT });
       for (const { message, track } of roundImages) {
         messages.push(message);
         if (track) toolImages.track(message);
       }
       const finalPdfAnswers = pdfOutcomes.map(item => item.finalAnswer).filter(text => typeof text === 'string' && text.trim());
-      if (finalPdfAnswers.length && pdfOutcomes.every(item => item.name === 'record_pdf_pages' && item.complete) && !pdfPipeline.hasPendingPages()) {
+      if (!result.invalidToolCalls?.length && finalPdfAnswers.length && pdfOutcomes.every(item => item.name === 'record_pdf_pages' && item.complete) && !pdfPipeline.hasPendingPages()) {
         state.text = finalPdfAnswers.join('\n\n');
         break;
       }

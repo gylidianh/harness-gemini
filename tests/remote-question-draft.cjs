@@ -9,7 +9,7 @@ if (!process.versions.electron) {
   const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'remote-question-draft-'));
   env.QUESTION_DRAFT_TEST_PROFILE = tmp;
   try {
-    const child = require('node:child_process').spawnSync(require('electron'), [__filename], { env, windowsHide: true, timeout: 45000, stdio: 'inherit' });
+    const child = require('node:child_process').spawnSync(path.join(__dirname, 'ui158-electron-runtime/electron.exe'), [__filename], { env, windowsHide: true, timeout: 45000, stdio: 'inherit' });
     if (child.error) throw child.error;
     process.exitCode = child.status ?? 1;
   } finally { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }); }

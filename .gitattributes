@@ -3,3 +3,5 @@
 *.yaml text eol=lf
 *.png binary
 app/** -text
+tests/** -text
+relay-server/** -text

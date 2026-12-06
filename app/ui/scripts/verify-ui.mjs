@@ -6,10 +6,10 @@
  * Pure Node.js built-in implementation (zero external npm dependencies).
  * Checks:
  *  1. MIT LICENSE files exist and contain standard MIT license terms.
- *  2. src152/package.json has "license": "MIT", no "private": true, and "build:ui" / "verify:ui" scripts.
- *  3. src152/ui/ open-source directory layout & documentation completeness (no legacy minified bundle refs).
- *  4. src152/dist/index.html referenced local .js / .mjs / .css assets (plus CSS @import & KaTeX .woff2 fonts) exist and are non-empty, satisfying CSP & desktop/smoke.mjs contracts.
- *  5. Syntax check (`node --check`) across all .js / .mjs files under src152/ui/ and src152/dist/.
+ *  2. src/package.json has "license": "MIT", no "private": true, and "build:ui" / "verify:ui" scripts.
+ *  3. src/ui/ open-source directory layout & documentation completeness (no legacy minified bundle refs).
+ *  4. src/dist/index.html referenced local .js / .mjs / .css assets (plus CSS @import & KaTeX .woff2 fonts) exist and are non-empty, satisfying CSP & desktop/smoke.mjs contracts.
+ *  5. Syntax check (`node --check`) across all .js / .mjs files under src/ui/ and src/dist/.
  *  6. Visual rules in workspace-tabs.css & conversation-map.css:
  *     - `#hg-cmap-tab > span` / `.hg-cmap-tab > span` transparent background & `box-shadow: none` reset;
  *     - `.hg-map-card` shadowless rule (`box-shadow: none`) with no residual card shadows.
@@ -24,19 +24,19 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const scriptsDir = path.dirname(__filename);
 const uiDir = path.resolve(scriptsDir, '..');
-const src152Dir = path.resolve(uiDir, '..');
-const repoRootDir = path.resolve(src152Dir, '..');
-const distDir = path.join(src152Dir, 'dist');
+const srcDir = path.resolve(uiDir, '..');
+const repoRootDir = path.resolve(srcDir, '..');
+const distDir = path.join(srcDir, 'dist');
 
 const args = new Set(process.argv.slice(2));
 const jsonOnly = args.has('--json');
 
 function hasRepoWrapper() {
-  return path.basename(src152Dir) === 'src152' && fs.existsSync(path.join(repoRootDir, 'src152'));
+  return path.basename(srcDir) === 'src' && fs.existsSync(path.join(repoRootDir, 'src'));
 }
 
 function relFromRepo(targetPath) {
-  const base = hasRepoWrapper() ? repoRootDir : src152Dir;
+  const base = hasRepoWrapper() ? repoRootDir : srcDir;
   return path.relative(base, targetPath).replace(/\\/g, '/');
 }
 
@@ -87,7 +87,7 @@ async function collectFiles(rootDir, extensions, excludeDirs = new Set(['node_mo
 function runNodeCheck(filePath) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ['--check', filePath], {
-      cwd: src152Dir,
+      cwd: srcDir,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
@@ -278,7 +278,7 @@ async function checkLicenses() {
   const errors = [];
   const licenseTargets = [
     ...(hasRepoWrapper() ? [path.join(repoRootDir, 'LICENSE')] : []),
-    path.join(src152Dir, 'LICENSE'),
+    path.join(srcDir, 'LICENSE'),
     path.join(uiDir, 'LICENSE'),
   ];
   const verifiedFiles = [];
@@ -313,7 +313,7 @@ async function checkLicenses() {
 
 async function checkPackageJson() {
   const errors = [];
-  const pkgPath = path.join(src152Dir, 'package.json');
+  const pkgPath = path.join(srcDir, 'package.json');
   const rel = relFromRepo(pkgPath);
   const st = await statFile(pkgPath);
   const details = { file: rel };
@@ -408,23 +408,23 @@ async function checkUiSourceStructure() {
   const vendorJsFiles = await collectFiles(path.join(uiDir, 'vendor'), new Set(['.js', '.mjs']));
 
   if (srcJsFiles.length === 0) {
-    errors.push('No readable React source modules found under src152/ui/src/');
+    errors.push('No readable React source modules found under src/ui/src/');
   }
   if (styleCssFiles.length === 0) {
-    errors.push('No CSS stylesheets found under src152/ui/styles/');
+    errors.push('No CSS stylesheets found under src/ui/styles/');
   }
 
   const uiIndexPath = path.join(uiDir, 'index.html');
   if (await statFile(uiIndexPath)) {
     const uiHtml = await fsp.readFile(uiIndexPath, 'utf8');
     if (/index-BWW8q4t7\.js|index-BbYfWXft\.css/.test(uiHtml)) {
-      errors.push('src152/ui/index.html still references legacy minified bundle filenames');
+      errors.push('src/ui/index.html still references legacy minified bundle filenames');
     }
   }
 
   return {
     id: 'ui-source-structure',
-    title: 'src152/ui/ 开源源码目录结构与文档完整性校验',
+    title: 'src/ui/ 开源源码目录结构与文档完整性校验',
     passed: errors.length === 0,
     details: {
       srcModuleCount: srcJsFiles.length,
@@ -466,7 +466,7 @@ async function checkDistAssetsAndContracts() {
   if (!st || st.size === 0) {
     return {
       id: 'dist-html-assets',
-      title: 'src152/dist/index.html 本地资源引用与桌面端契约校验',
+      title: 'src/dist/index.html 本地资源引用与桌面端契约校验',
       passed: false,
       details: {},
       errors: [`Missing or empty ${relFromRepo(distIndexPath)} (run "npm run build:ui" first)`],
@@ -476,13 +476,13 @@ async function checkDistAssetsAndContracts() {
   const html = await fsp.readFile(distIndexPath, 'utf8');
 
   if (/index-BWW8q4t7\.js|index-BbYfWXft\.css/.test(html)) {
-    errors.push('src152/dist/index.html still references legacy minified black-box bundle (index-BWW8q4t7.js / index-BbYfWXft.css)');
+    errors.push('src/dist/index.html still references legacy minified black-box bundle (index-BWW8q4t7.js / index-BbYfWXft.css)');
   }
   if (!/\bid\s*=\s*["']root["']/i.test(html)) {
-    errors.push('src152/dist/index.html is missing <div id="root"></div> mount node');
+    errors.push('src/dist/index.html is missing <div id="root"></div> mount node');
   }
   if (!/<script\b[^>]*\btype\s*=\s*["']module["']/i.test(html)) {
-    errors.push('src152/dist/index.html is missing <script type="module" ...> entry');
+    errors.push('src/dist/index.html is missing <script type="module" ...> entry');
   }
 
   // CSP check: forbid inline executable <script> blocks
@@ -491,7 +491,7 @@ async function checkDistAssetsAndContracts() {
     const inlineBody = (scriptMatch[2] ?? '').trim();
     const hasSrc = /\bsrc\s*=\s*["'][^"']+["']/i.test(attrs);
     if (!hasSrc && inlineBody.length > 0) {
-      errors.push('Inline <script> detected in src152/dist/index.html (violates CSP script-src \'self\')');
+      errors.push('Inline <script> detected in src/dist/index.html (violates CSP script-src \'self\')');
       break;
     }
   }
@@ -541,10 +541,10 @@ async function checkDistAssetsAndContracts() {
   }
 
   if (verifiedJsAssets.length === 0) {
-    errors.push('No local .js/.mjs scripts referenced in src152/dist/index.html');
+    errors.push('No local .js/.mjs scripts referenced in src/dist/index.html');
   }
   if (verifiedCssAssets.length === 0) {
-    errors.push('No local .css stylesheets referenced in src152/dist/index.html');
+    errors.push('No local .css stylesheets referenced in src/dist/index.html');
   }
 
   // Verify nested local CSS @import targets recursively so split CSS modules never dangle
@@ -611,7 +611,7 @@ async function checkDistAssetsAndContracts() {
 
   return {
     id: 'dist-html-assets',
-    title: 'src152/dist/index.html 本地资源引用与桌面端契约校验',
+    title: 'src/dist/index.html 本地资源引用与桌面端契约校验',
     passed: errors.length === 0,
     details: {
       totalHtmlReferences: uniqueRefs.length,
@@ -631,10 +631,10 @@ async function checkJsSyntax() {
   const allTargets = [...uiJsFiles, ...distJsFiles];
 
   if (uiJsFiles.length === 0) {
-    errors.push('No .js/.mjs files found under src152/ui/');
+    errors.push('No .js/.mjs files found under src/ui/');
   }
   if (distJsFiles.length === 0) {
-    errors.push('No .js/.mjs files found under src152/dist/');
+    errors.push('No .js/.mjs files found under src/dist/');
   }
 
   const checkResults = await runPool(allTargets, 8, (filePath) => runNodeCheck(filePath));

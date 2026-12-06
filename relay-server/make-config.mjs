@@ -7,7 +7,7 @@
 // types in, and the relay only ever receives its SHA-256.
 
 import { createHash } from 'node:crypto';
-import { randomSecret } from '../src152/shared/relay-protocol.mjs';
+import { randomSecret } from '../src/shared/relay-protocol.mjs';
 import { createVapidKeyPair } from './push.mjs';
 
 const pairSecret = randomSecret(32);

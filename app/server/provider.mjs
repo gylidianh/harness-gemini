@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { lookup as dnsLookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
+import ipaddr from 'ipaddr.js';
 import { abortError, checkAbort, isObject, safeError } from './util.mjs';
 import { REASONING_BODY_FIELDS, reasoningLevelMeta, reasoningRequestPlan } from '../shared/reasoning-effort.mjs';
 // Node's fetch applies a hidden 300s body watchdog of its own, which killed a thinking model's
@@ -7,6 +10,9 @@ import { providerFetch, errorCauseChain, hasPermanentFailure } from './http-agen
 // 1.4.8: a connection's own headers, extra body fields, proxy and limits.
 import { withExtraBody, withExtraHeaders } from './provider-extra.mjs';
 import { acquireConcurrency, takeRate } from './provider-limits.mjs';
+import { decodeImageDataUri, MAX_IMAGE_BYTES } from './media.mjs';
+import { normalizeWebUrl } from './network.mjs';
+import { filterToolResult, parseToolArguments, sanitizeToolHistory, toolArgumentsText } from './tool-arguments.mjs';
 
 const MAX_RESPONSE = 64 * 1024 * 1024;
 const MAX_TOOL_ARGUMENTS = 256_000;
@@ -79,6 +85,43 @@ export function protocolOf(settings) {
 }
 
 const VERSIONED_API_ROOT = /\/v\d+(?:beta\d*)?$/i;
+const IMAGES_API_ROOT = /\/(?:v\d+(?:beta\d*)?|openai)$/i;
+const IPV6_GLOBAL_UNICAST = ipaddr.parse('2000::');
+
+/** Dedicated OpenAI-compatible Images API models (`POST /images/generations` and `/images/edits`). */
+const DEDICATED_IMAGE_MODELS = /(?:^|[/:])(?:gpt-image|chatgpt-image|dall-e|imagen|flux|stable-diffusion|sdxl|sd-?3|ideogram|recraft|cogview|wanx|kolors|seedream|doubao-seedream|qwen-image|z-image|grok-2-image|grok-imagine|hunyuan-image|jimeng|kling-image|midjourney|mj)(?:[.\-_]|$)/i;
+/** Chat Completions multimodal image models (Gemini image, OpenRouter gpt-5-image, relay gpt-4o-image). */
+const CHAT_MULTIMODAL_IMAGE_MODELS = /(?:^|[/:])(?:gemini-[a-z0-9.\-]*image|gpt-(?:4o|[5-9]\d*|\d{2,})(?:[.\-_][a-z0-9.\-]*)?-image|gpt-4o-all|sora[_-]?image)(?:[.\-_]|$)/i;
+/** OpenAI GPT / o-series mainline models that generate images via the Responses API `image_generation` tool. */
+const GPT_RESPONSES_IMAGE_MODELS = /(?:^|[/:])(?:gpt-(?:4o|4\.1|4\.5|[5-9]\d*|\d{2,})|chatgpt-4o|o[1-9]\d*)(?:[.\-_]|$)/i;
+/** Official GPT Image models return `b64_json` natively and reject the legacy `response_format` field. */
+const NATIVE_B64_IMAGE_MODELS = /(?:^|[/:])(?:gpt-image|chatgpt-image)(?:[.\-_]|$)/i;
+
+/**
+ * Classifies an image-mode model name by its primary API wire contract:
+ * - `'images'`: OpenAI Images API (`POST /images/generations` / `/images/edits`).
+ * - `'responses-tool'`: OpenAI Responses API with built-in `{ type: 'image_generation' }` tool.
+ * - `'chat'`: Chat Completions multimodal image generation (Gemini image, OpenRouter, custom relays).
+ */
+export function classifyImageModel(model) {
+  const name = String(model ?? '').trim();
+  if (!name) return 'chat';
+  if (CHAT_MULTIMODAL_IMAGE_MODELS.test(name)) return 'chat';
+  if (DEDICATED_IMAGE_MODELS.test(name)) return 'images';
+  if (GPT_RESPONSES_IMAGE_MODELS.test(name)) return 'responses-tool';
+  return 'chat';
+}
+
+function hostnameOf(value) {
+  try { return new URL(String(value ?? '')).hostname; } catch { return ''; }
+}
+
+function shouldRequestChatImageModalities(model, baseUrl) {
+  const name = String(model ?? '').trim();
+  if (!name) return false;
+  if (/(?:^|\.)openrouter\.ai$/i.test(hostnameOf(baseUrl))) return true;
+  return /(?:^|[/:])(?:gemini-[a-z0-9.\-]*image|gpt-[5-9]\d*(?:[.\-_][a-z0-9.\-]*)?-image)(?:[.\-_]|$)/i.test(name);
+}
 
 /**
  * The endpoint one protocol lives at. The configured address is the API root
@@ -89,6 +132,12 @@ export function endpointFor(baseUrl, protocol = 'chat') {
   if (protocol === 'anthropic') return VERSIONED_API_ROOT.test(base) ? `${base}/messages` : `${base}/v1/messages`;
   if (protocol === 'responses') return VERSIONED_API_ROOT.test(base) ? `${base}/responses` : `${base}/v1/responses`;
   return `${base}/chat/completions`;
+}
+
+export function imagesEndpointFor(baseUrl, action = 'generations') {
+  const base = String(baseUrl || '').replace(/\/+$/, '');
+  const suffix = action === 'edits' ? 'images/edits' : 'images/generations';
+  return IMAGES_API_ROOT.test(base) ? `${base}/${suffix}` : `${base}/v1/${suffix}`;
 }
 
 function modelsEndpoint(baseUrl, protocol) {
@@ -329,6 +378,51 @@ function reasoningValue(value) {
   return '';
 }
 
+function normalizeImageMime(format) {
+  const value = String(format ?? '').trim().toLowerCase();
+  if (value === 'image/png' || value === 'png') return 'image/png';
+  if (value === 'image/jpeg' || value === 'image/jpg' || value === 'jpeg' || value === 'jpg') return 'image/jpeg';
+  if (value === 'image/webp' || value === 'webp') return 'image/webp';
+  if (value === 'image/gif' || value === 'gif') return 'image/gif';
+  return 'image/png';
+}
+
+function toImageRef(value, format) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  if (/^data:image\//i.test(trimmed) || /^https?:\/\//i.test(trimmed)) return trimmed;
+  const compact = trimmed.replace(/\s+/g, '');
+  if (compact.length >= 64 && /^[A-Za-z0-9+/]+={0,2}$/.test(compact)) {
+    return `data:${normalizeImageMime(format)};base64,${compact}`;
+  }
+  return '';
+}
+
+function imageRefFromPart(part) {
+  if (typeof part === 'string') return toImageRef(part);
+  if (!isObject(part)) return '';
+  if (typeof part.image_url === 'string') return toImageRef(part.image_url);
+  if (typeof part.image_url?.url === 'string') return toImageRef(part.image_url.url);
+  const inline = isObject(part.inline_data) ? part.inline_data : isObject(part.inlineData) ? part.inlineData : null;
+  if (inline && typeof inline.data === 'string') {
+    return toImageRef(inline.data, inline.mime_type ?? inline.mimeType);
+  }
+  if (typeof part.b64_json === 'string') return toImageRef(part.b64_json, part.mime_type ?? part.output_format);
+  if (typeof part.image_base64 === 'string') return toImageRef(part.image_base64, part.mime_type ?? part.output_format);
+  if (isObject(part.source) && typeof part.source.data === 'string') {
+    return toImageRef(part.source.data, part.source.media_type ?? part.source.mime_type);
+  }
+  if (isObject(part.source) && typeof part.source.url === 'string') return toImageRef(part.source.url);
+  if (typeof part.url === 'string' && (!part.type || ['image', 'output_image', 'image_url'].includes(part.type))) {
+    return toImageRef(part.url);
+  }
+  if (typeof part.data === 'string' && (!part.type || ['image', 'output_image'].includes(part.type))) {
+    return toImageRef(part.data, part.mime_type ?? part.media_type ?? part.output_format);
+  }
+  return '';
+}
+
 function textParts(content) {
   if (typeof content === 'string') return [content];
   if (!Array.isArray(content)) return [];
@@ -336,8 +430,21 @@ function textParts(content) {
     // A thinking block inside `content` belongs to the thinking chain, not to the answer.
     if (isReasoningPart(part)) return [];
     if (typeof part?.text === 'string') return [part.text];
-    if (part?.type === 'image_url' && typeof part.image_url?.url === 'string') return [`\n![image](${part.image_url.url})\n`];
+    const imageRef = imageRefFromPart(part);
+    if (imageRef) return [`\n![image](${imageRef})\n`];
     return [];
+  });
+}
+
+function messageImageParts(message) {
+  if (!isObject(message)) return [];
+  const items = Array.isArray(message.images) ? message.images
+    : Array.isArray(message.image_urls) ? message.image_urls
+      : [];
+  if (!items.length) return [];
+  return items.flatMap(item => {
+    const ref = imageRefFromPart(item);
+    return ref ? [`\n![image](${ref})\n`] : [];
   });
 }
 
@@ -538,7 +645,7 @@ function callId(value) {
 }
 
 function toolCall(name, args, id) {
-  const argumentsText = typeof args === 'string' ? args : JSON.stringify(args ?? {});
+  const argumentsText = toolArgumentsText(args);
   if (argumentsText.length > MAX_TOOL_ARGUMENTS) throw new Error('工具请求超出大小限制。');
   return { id: callId(id), type: 'function', function: { name: String(name || 'unknown').slice(0, 256), arguments: argumentsText } };
 }
@@ -564,24 +671,18 @@ function withChatReasoning(messages) {
   });
 }
 
-async function chatCompletion({ settings, model, messages, tools, stream = true, signal, onText, onReasoning, onUsage, onNotice, firstOutput = 0, toolChoice = 'auto' }) {
+async function chatCompletion({ settings, model, messages, tools, stream = true, signal, onText, onReasoning, onUsage, onNotice, firstOutput = 0, toolChoice = 'auto', imageRequest = false }) {
   // A non-streaming request sends nothing until the whole answer exists, so the first-output
   // guard only applies to a stream; otherwise a slow image or title request would be killed.
   const timeout = requestSignal(signal, { firstOutput: stream ? firstOutput : 0 });
   // The configured reasoning level only reaches a model that accepts one; a plain chat model
   // gets no such field at all, because an unknown parameter is rejected outright.
   const reasoningPlan = reasoningRequestPlan(settings.reasoningEffort, model, 'chat');
-  const body = { model, messages: withChatReasoning(messages), stream, ...(stream ? { stream_options: { include_usage: true } } : {}), ...(tools?.length ? { tools, tool_choice: toolChoice === 'none' ? 'none' : 'auto' } : {}), ...(reasoningPlan.variants[0]?.body ?? {}) };
+  const wantModalities = imageRequest === true && shouldRequestChatImageModalities(model, settings.baseUrl);
+  const body = { model, messages: withChatReasoning(messages), stream, ...(stream ? { stream_options: { include_usage: true } } : {}), ...(wantModalities ? { modalities: ['image', 'text'] } : {}), ...(tools?.length ? { tools, tool_choice: toolChoice === 'none' ? 'none' : 'auto' } : {}), ...(reasoningPlan.variants[0]?.body ?? {}) };
   const calls = new Map(); let finishReason = null; let usage;
   // IDs identify a call across chunks; packet positions are used only for a stable group.
   const callSlots = new Map();
-  const startsNewCall = (current, name) => {
-    if (!current?.function?.name) return false;
-    if (current.function.name !== name) return true;
-    const text = String(current.function.arguments ?? '').trim();
-    if (!text) return false;
-    try { JSON.parse(text); return true; } catch { return false; }
-  };
   let positionalSlots = [];
   let sequentialSlot = null;
   const updateCalls = (items, delta) => {
@@ -598,18 +699,18 @@ async function chatCompletion({ settings, model, messages, tools, stream = true,
       else if (id) index = calls.size ? Math.max(...calls.keys()) + 1 : 0;
       else if (items.length > 1 && positionalSlots.length === items.length) index = positionalSlots[position];
       else if (items.length > 1 && !id && callsAtStart === 0) index = position;
-      // fix3: a fragment that names a function starts a new call when the call it would continue
-      // already has its name and either a different name or complete JSON arguments. This used to
-      // apply only while one call existed, so a third call (and a repeat of the same tool) was
-      // glued onto the second.
-      else if (calls.size && !id && typeof incoming.function?.name === 'string' && incoming.function.name
-        && startsNewCall(calls.get(sequentialSlot ?? Math.max(...calls.keys())), incoming.function.name)) index = Math.max(...calls.keys()) + 1;
+      // No JSON/name heuristic for unindexed cumulative snapshots: only append deltas.
+      // Repeated complete arguments will fail validation, never turn into extra executions.
       else if (calls.size === 1) index = calls.keys().next().value;
       else if (items.length === 1 && sequentialSlot !== null) index = sequentialSlot;
       else if (!calls.size) index = position;
       else throw new Error('上游工具分片缺少 index 和 id，无法确定它属于哪个并行调用；已停止而未执行这些调用。');
       if (!Number.isInteger(index) || index < 0 || index >= 16) throw new Error('一次回复请求的工具过多或序号无效。');
       const existing = calls.get(index) ?? { id: '', type: 'function', function: { name: '', arguments: '' } };
+      // Unknown call/function metadata (including provider signatures) must survive replay.
+      for (const [key, value] of Object.entries(incoming)) {
+        if (!['index', 'id', 'function', 'extra_content'].includes(key)) existing[key] = value;
+      }
       if (id) {
         // Indexed streams may split their id; unindexed IDs are whole identifiers by definition.
         existing.id = delta && Number.isInteger(incoming.index) && existing.id && existing.id !== id ? existing.id + id : id;
@@ -617,9 +718,15 @@ async function chatCompletion({ settings, model, messages, tools, stream = true,
         callSlots.set(id, index);
       }
       const fn = incoming.function;
+      if (isObject(fn)) {
+        for (const [key, value] of Object.entries(fn)) if (!['name', 'arguments'].includes(key)) existing.function[key] = value;
+      }
       if (typeof fn?.name === 'string' && fn.name) existing.function.name = delta && existing.function.name && existing.function.name !== fn.name ? existing.function.name + fn.name : fn.name;
       if (typeof fn?.arguments === 'string') existing.function.arguments = delta ? existing.function.arguments + fn.arguments : fn.arguments;
-      else if (isObject(fn?.arguments)) existing.function.arguments = JSON.stringify(fn.arguments);
+      else if (fn && Object.hasOwn(fn, 'arguments')) {
+        const text = toolArgumentsText(fn.arguments);
+        existing.function.arguments = delta ? existing.function.arguments + text : text;
+      }
       // Gemini 3/4 OpenAI-compatible endpoints attach `extra_content.google.thought_signature` to
       // tool calls and require it to be echoed back verbatim on the next turn.
       if (isObject(incoming.extra_content)) {
@@ -650,7 +757,7 @@ async function chatCompletion({ settings, model, messages, tools, stream = true,
     // 1.3.3: the first chunk of almost every OpenAI-compatible stream is role + content "". That
     // empty string used to count as output, which turned off the retry for a connection that broke
     // before any real text and released the first-output watchdog straight away.
-    const parts = textParts(message?.content).filter(text => typeof text === 'string' && text !== '');
+    const parts = [...textParts(message?.content), ...messageImageParts(message)].filter(text => typeof text === 'string' && text !== '');
     for (const text of parts) { sawContent = true; checkAbort(signal); await onText?.(text); }
     const reasoning = reasoningParts(message);
     if (reasoning) { sawContent = true; checkAbort(signal); await onReasoning?.(reasoning); }
@@ -684,9 +791,15 @@ async function chatCompletion({ settings, model, messages, tools, stream = true,
     const response = await sendWithReasoningFallback({
       body, variants: reasoningPlan.variants, send: request, apiKey: settings.apiKey, signal, onNotice,
       extraRetry: (status, message, payload) => {
-        if (!stream || !('stream_options' in payload) || !rejectsStreamUsage(status, message)) return null;
-        const { stream_options: _usage, ...rest } = payload;
-        return rest;
+        if (stream && 'stream_options' in payload && rejectsStreamUsage(status, message)) {
+          const { stream_options: _usage, ...rest } = payload;
+          return rest;
+        }
+        if ([400, 422].includes(status) && 'modalities' in payload && /\bmodalities\b|modality/i.test(message)) {
+          const { modalities: _modalities, ...rest } = payload;
+          return rest;
+        }
+        return null;
       },
     });
     timeout.touch();
@@ -757,9 +870,9 @@ function anthropicMessages(messages) {
       const text = contentText(message.content);
       if (text) parts.push({ type: 'text', text });
       for (const call of message.tool_calls || []) {
-        let input = {};
-        try { input = JSON.parse(call.function?.arguments || '{}'); } catch { input = {}; }
-        parts.push({ type: 'tool_use', id: String(call.id || ''), name: String(call.function?.name || 'unknown'), input: isObject(input) ? input : {} });
+        const parsed = parseToolArguments(call.function?.arguments);
+        if (!parsed.ok) continue; // Shared replay sanitization normally removed this already.
+        parts.push({ type: 'tool_use', id: String(call.id || ''), name: String(call.function?.name || 'unknown'), input: parsed.args });
       }
       push('assistant', parts);
       continue;
@@ -858,7 +971,7 @@ async function anthropicCompletion({ settings, model, messages, tools, stream = 
   };
   const addBlock = async (index, block) => {
     if (!block) return;
-    blocks.set(index, { type: block.type, id: block.id, name: block.name, json: '', input: block.input, thinking: block.thinking || '', signature: block.signature || '', data: block.data || '' });
+    blocks.set(index, { type: block.type, id: block.id, name: block.name, json: '', input: block.input, invalidInput: block.type === 'tool_use' && Object.hasOwn(block, 'input') && !isObject(block.input), thinking: block.thinking || '', signature: block.signature || '', data: block.data || '' });
     if (block.type === 'text' && block.text) { sawContent = true; checkAbort(signal); await onText?.(block.text); }
     if (block.type === 'thinking' && block.thinking) { sawContent = true; checkAbort(signal); await onReasoning?.(block.thinking); }
   };
@@ -866,7 +979,9 @@ async function anthropicCompletion({ settings, model, messages, tools, stream = 
     const block = blocks.get(index);
     if (block?.type !== 'tool_use' || finished.has(index)) return;
     finished.add(index);
-    const argumentsText = block.json || JSON.stringify(block.input ?? {});
+    // Anthropic input is already decoded JSON, not an arguments string. A scalar string
+    // containing object-looking text is still a scalar and must never become a runnable call.
+    const argumentsText = block.invalidArguments ? '[invalid JSON fragment]' : block.invalidInput ? JSON.stringify(block.input) : block.json || (block.input === undefined ? '{}' : JSON.stringify(block.input));
     calls.push(toolCall(block.name, argumentsText, block.id));
   };
   const consume = async packet => {
@@ -907,7 +1022,8 @@ async function anthropicCompletion({ settings, model, messages, tools, stream = 
         if (!block) return;
         sawContent = true;
         timeout.output();
-        block.json += delta.partial_json || '';
+        if (typeof delta.partial_json !== 'string') block.invalidArguments = true;
+        else block.json += delta.partial_json;
         if (block.json.length > MAX_TOOL_ARGUMENTS) throw new Error('工具请求超出大小限制。');
       }
       return;
@@ -1033,7 +1149,7 @@ function responsesInput(messages) {
       const text = contentText(message.content);
       if (text) input.push({ role: 'assistant', content: text });
       for (const call of message.tool_calls || []) {
-        input.push({ type: 'function_call', call_id: String(call.id || ''), name: String(call.function?.name || 'unknown'), arguments: String(call.function?.arguments || '{}') });
+        input.push({ type: 'function_call', call_id: String(call.id || ''), name: String(call.function?.name || 'unknown'), arguments: toolArgumentsText(call.function?.arguments) });
       }
       continue;
     }
@@ -1060,25 +1176,63 @@ function responsesReasoning(item) {
   return '';
 }
 
-async function responsesCompletion({ settings, model, messages, tools, stream = true, signal, onText, onReasoning, onUsage, onNotice, firstOutput = 0, toolChoice = 'auto' }) {
+async function responsesCompletion({ settings, model, messages, tools, stream = true, signal, onText, onReasoning, onUsage, onNotice, firstOutput = 0, toolChoice = 'auto', imageGenerationTool = false }) {
   const timeout = requestSignal(signal, { firstOutput: stream ? firstOutput : 0 });
   const requestTools = responsesTools(tools);
+  const effectiveTools = imageGenerationTool ? [...requestTools, { type: 'image_generation' }] : requestTools;
   const reasoningPlan = reasoningRequestPlan(settings.reasoningEffort, model, 'responses');
+  const resolvedToolChoice = imageGenerationTool && !requestTools.length
+    ? { type: 'image_generation' }
+    : (effectiveTools.length ? (toolChoice === 'none' ? 'none' : 'auto') : undefined);
   const body = {
     model,
     input: responsesInput(messages),
     stream,
     store: false,
-    ...(requestTools.length ? { tools: requestTools, tool_choice: toolChoice === 'none' ? 'none' : 'auto' } : {}),
+    ...(effectiveTools.length ? { tools: effectiveTools, ...(resolvedToolChoice ? { tool_choice: resolvedToolChoice } : {}) } : {}),
     ...(reasoningPlan.variants[0]?.body ?? {}),
   };
   const calls = new Map(); let finishReason = null; let usage = null;
   let sawContent = false;
+  const emittedImages = new Set();
+  let imageGenError = '';
   const recordUsage = async value => {
     const mapped = responsesUsage(value);
     if (!mapped) return;
     usage = mergeUsage(usage, mapped);
     await onUsage?.(usage);
+  };
+  const emitImageItem = async item => {
+    if (!isObject(item)) return;
+    if (item.status === 'failed' && item.error) {
+      const detail = typeof item.error === 'string' ? item.error : item.error.message ?? item.error.code ?? '';
+      if (detail) imageGenError = safeError(String(detail), settings.apiKey);
+    }
+    const raw = item.result ?? item.image_base64 ?? item.b64_json ?? item.url ?? item.image_url?.url ?? item.image_url;
+    const ref = toImageRef(raw, item.output_format ?? item.mime_type);
+    if (!ref) return;
+    const key = String(item.id || item.item_id || `${ref.slice(0, 64)}:${ref.length}`);
+    if (emittedImages.has(key)) return;
+    emittedImages.add(key);
+    sawContent = true;
+    timeout.output();
+    checkAbort(signal);
+    await onText?.(`\n![image](${ref})\n`);
+  };
+  const emitMessagePartImages = async content => {
+    if (!Array.isArray(content)) return;
+    for (const part of content) {
+      if (!isObject(part) || typeof part.text === 'string') continue;
+      const ref = imageRefFromPart(part);
+      if (!ref) continue;
+      const key = `part:${ref.slice(0, 64)}:${ref.length}`;
+      if (emittedImages.has(key)) continue;
+      emittedImages.add(key);
+      sawContent = true;
+      timeout.output();
+      checkAbort(signal);
+      await onText?.(`\n![image](${ref})\n`);
+    }
   };
   const upsertCall = (item, extra = {}) => {
     if (!item) return null;
@@ -1086,7 +1240,7 @@ async function responsesCompletion({ settings, model, messages, tools, stream = 
     const existing = calls.get(key) || { id: item.call_id || item.id, name: item.name, arguments: '' };
     if (item.call_id) existing.id = item.call_id;
     if (item.name) existing.name = item.name;
-    if (typeof item.arguments === 'string' && item.arguments) existing.arguments = item.arguments;
+    if (Object.hasOwn(item, 'arguments')) existing.arguments = typeof item.arguments === 'string' ? item.arguments : item.arguments === undefined ? '' : toolArgumentsText(item.arguments);
     existing.arguments += extra.arguments || '';
     if (existing.arguments.length > MAX_TOOL_ARGUMENTS) throw new Error('工具请求超出大小限制。');
     calls.set(key, existing);
@@ -1100,9 +1254,21 @@ async function responsesCompletion({ settings, model, messages, tools, stream = 
       const topLevel = packet.type === 'error' && (packet.message || packet.code) ? { type: packet.code ?? packet.type, message: packet.message ?? packet.code } : null;
       throw upstreamStreamError(packet.error ?? topLevel ?? packet.response?.error ?? { message: '上游回复失败。' }, { produced: sawContent, key: settings.apiKey });
     }
-    // The upstream has demonstrably started on this request; a reasoning model may now think in
-    // silence for minutes, so the first-output guard is released.
-    if (packet.type === 'response.in_progress' || packet.type === 'response.output_item.added') timeout.output();
+    // The upstream has demonstrably started on this request; a reasoning model or image generator
+    // may now run for minutes before returning final output, so the first-output guard is released.
+    if (packet.type === 'response.in_progress'
+      || packet.type === 'response.output_item.added'
+      || packet.type === 'response.image_generation_call.in_progress'
+      || packet.type === 'response.image_generation_call.generating'
+      || packet.type === 'response.image_generation_call.partial_image') timeout.output();
+    if (packet.type === 'response.image_generation_call.completed') {
+      await emitImageItem(isObject(packet.image_generation_call) ? { id: packet.item_id ?? packet.id, ...packet.image_generation_call } : packet);
+      return undefined;
+    }
+    if (packet.type === 'response.content_part.added' || packet.type === 'response.content_part.done') {
+      if (isObject(packet.part)) await emitMessagePartImages([packet.part]);
+      return undefined;
+    }
     if (packet.type === 'response.output_text.delta') {
       if (packet.delta) { sawContent = true; timeout.output(); checkAbort(signal); await onText?.(packet.delta); }
       return undefined;
@@ -1123,21 +1289,28 @@ async function responsesCompletion({ settings, model, messages, tools, stream = 
     if (packet.type === 'response.function_call_arguments.delta') {
       const existing = calls.get(packet.item_id);
       if (existing) {
-        existing.arguments += packet.delta || '';
+        if (typeof packet.delta !== 'string') existing.invalidArguments = true;
+        else existing.arguments += packet.delta;
         if (existing.arguments.length > MAX_TOOL_ARGUMENTS) throw new Error('工具请求超出大小限制。');
       }
       return;
     }
     if (packet.type === 'response.function_call_arguments.done') {
       const existing = calls.get(packet.item_id);
-      if (existing && typeof packet.arguments === 'string') existing.arguments = packet.arguments;
+      if (existing && Object.hasOwn(packet, 'arguments')) existing.arguments = typeof packet.arguments === 'string' ? packet.arguments : toolArgumentsText(packet.arguments);
       return;
     }
     if (packet.type === 'response.output_item.done') {
       if (packet.item?.type === 'function_call') upsertCall(packet.item);
+      if (packet.item?.type === 'image_generation_call') await emitImageItem(packet.item);
+      if (packet.item?.type === 'message') await emitMessagePartImages(packet.item.content);
       return;
     }
     if (packet.type === 'response.completed') {
+      for (const item of packet.response?.output || []) {
+        if (item?.type === 'image_generation_call') await emitImageItem(item);
+        else if (item?.type === 'message') await emitMessagePartImages(item.content);
+      }
       if (packet.response?.usage) await recordUsage(packet.response.usage);
       finishReason = calls.size ? 'tool_calls' : 'stop';
       return 'done';
@@ -1152,12 +1325,27 @@ async function responsesCompletion({ settings, model, messages, tools, stream = 
   const send = async payload => {
     await takeRate(settings, timeout.signal);
     return providerFetch(endpointFor(settings.baseUrl, 'responses'), {
-      method: 'POST', headers: headers(settings, stream, 'responses'), body: JSON.stringify(withExtraBody(payload, settings)), signal: timeout.signal, redirect: 'error', 
+      method: 'POST', headers: headers(settings, Boolean(payload.stream), 'responses'), body: JSON.stringify(withExtraBody(payload, settings)), signal: timeout.signal, redirect: 'error', 
     }, settings);
   };
   try {
     const response = await sendWithReasoningFallback({
       body, variants: reasoningPlan.variants, send, apiKey: settings.apiKey, signal, onNotice,
+      extraRetry: (status, message, payload) => {
+        if (![400, 422].includes(status)) return null;
+        if (isObject(payload.tool_choice) && payload.tool_choice.type === 'image_generation' && /tool_choice/i.test(message)) {
+          const { tool_choice: _choice, ...rest } = payload;
+          return rest;
+        }
+        if (payload.stream === false && /\bstream\b.*true|must be set to true|streaming.*required|only.*stream/i.test(message)) {
+          return { ...payload, stream: true };
+        }
+        if ('store' in payload && /\bstore\b/i.test(message) && /unsupported|unknown|unrecognized|not allowed|invalid|extra/i.test(message)) {
+          const { store: _store, ...rest } = payload;
+          return rest;
+        }
+        return null;
+      },
     });
     timeout.touch();
     if (!isJsonResponse(response)) {
@@ -1172,21 +1360,24 @@ async function responsesCompletion({ settings, model, messages, tools, stream = 
         if (item?.type === 'message') {
           for (const part of item.content || []) {
             const text = typeof part?.text === 'string' ? part.text : '';
-            if (text) { checkAbort(signal); await onText?.(text); }
+            if (text) { sawContent = true; checkAbort(signal); await onText?.(text); }
           }
+          await emitMessagePartImages(item.content);
+        } else if (item?.type === 'image_generation_call') {
+          await emitImageItem(item);
         } else if (item?.type === 'function_call') {
           upsertCall(item);
         } else if (item?.type === 'reasoning') {
           const reasoning = responsesReasoning(item);
-          if (reasoning) { checkAbort(signal); await onReasoning?.(reasoning); }
+          if (reasoning) { sawContent = true; checkAbort(signal); await onReasoning?.(reasoning); }
         }
       }
       if (packet.usage) await recordUsage(packet.usage);
       finishReason = calls.size ? 'tool_calls' : packet.status === 'incomplete' ? 'length' : 'stop';
     }
     checkAbort(signal);
-    const toolCalls = [...calls.values()].map(call => toolCall(call.name, call.arguments || '{}', call.id));
-    return { toolCalls, finishReason, usage };
+    const toolCalls = [...calls.values()].map(call => toolCall(call.name, call.invalidArguments ? '[invalid JSON fragment]' : call.arguments, call.id));
+    return { toolCalls, finishReason, usage, ...(imageGenError ? { imageGenError } : {}) };
   } catch (error) {
     throw completionError(error, { signal, timeout, key: settings.apiKey });
   } finally { timeout.cleanup(); }
@@ -1464,6 +1655,7 @@ async function withOutputRetry(run, options) {
 /** How long one request may stay silent before its first output (see REASONING_FIRST_OUTPUT_TIMEOUT). */
 function firstOutputWindow(options) {
   if (Number.isFinite(options.firstOutputTimeout)) return options.firstOutputTimeout;
+  if (options.imageRequest === true) return REASONING_FIRST_OUTPUT_TIMEOUT;
   const model = String(options.model ?? '');
   const level = options.settings?.reasoningEffort;
   const plan = reasoningRequestPlan(level, model, protocolOf(options.settings));
@@ -1483,8 +1675,280 @@ export async function completion(options) {
   // the limit waits its turn instead of failing.
   const release = await acquireConcurrency(options.settings, options.signal);
   try {
-    return await withOutputRetry(run, options);
+    // Repair old wire histories without re-executing past tools, then validate every inbound
+    // call before any caller can persist or execute it. Invalid calls travel only as diagnostics.
+    return filterToolResult(await withOutputRetry(run, { ...options, messages: sanitizeToolHistory(options.messages) }));
   } finally { release(); }
+}
+
+// ---------------------------------------------------------------------------
+// OpenAI Images API (/images/generations & /images/edits) + remote image fetch
+// ---------------------------------------------------------------------------
+
+function buildImageEditForm({ model, prompt, referenceImages, nativeB64, includeResponseFormat }) {
+  const boundary = `----HarnessGeminiBoundary${randomUUID().replaceAll('-', '')}`;
+  const chunks = [];
+  const pushField = (name, value) => {
+    chunks.push(Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${String(value ?? '')}\r\n`,
+      'utf8',
+    ));
+  };
+  pushField('model', model);
+  pushField('prompt', prompt || 'Edit this image');
+  if (includeResponseFormat && !nativeB64) pushField('response_format', 'b64_json');
+  let added = 0;
+  for (let i = 0; i < referenceImages.length; i++) {
+    const ref = referenceImages[i];
+    const dataUri = typeof ref === 'string' ? ref : ref?.image_url?.url;
+    if (typeof dataUri !== 'string' || !dataUri.startsWith('data:image/')) continue;
+    const decoded = decodeImageDataUri(dataUri);
+    const fieldName = nativeB64 && referenceImages.length > 1 ? 'image[]' : 'image';
+    const filename = `reference-${i + 1}.${decoded.extension}`;
+    chunks.push(Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="${fieldName}"; filename="${filename}"\r\nContent-Type: ${decoded.mime}\r\n\r\n`,
+      'utf8',
+    ));
+    chunks.push(decoded.bytes);
+    chunks.push(Buffer.from('\r\n', 'utf8'));
+    added += 1;
+    if (!nativeB64) break;
+  }
+  chunks.push(Buffer.from(`--${boundary}--\r\n`, 'utf8'));
+  return {
+    body: Buffer.concat(chunks),
+    contentType: `multipart/form-data; boundary=${boundary}`,
+    added,
+  };
+}
+
+function multipartHeadersFor(settings, contentType) {
+  const base = headers(settings, false, 'chat');
+  const out = {};
+  for (const [k, v] of Object.entries(base)) {
+    if (k.toLowerCase() === 'content-type') continue;
+    out[k] = v;
+  }
+  out['Content-Type'] = contentType;
+  return out;
+}
+
+function parseImagesApiBody(body) {
+  const rawList = Array.isArray(body?.data) ? body.data
+    : Array.isArray(body?.images) ? body.images
+      : Array.isArray(body?.output) ? body.output
+        : [];
+  const defaultFormat = body?.output_format ?? body?.mime_type;
+  const images = [];
+  const revisedPrompts = [];
+  for (const item of rawList) {
+    if (typeof item === 'string') {
+      const ref = toImageRef(item, defaultFormat);
+      if (ref) images.push({ ref, revisedPrompt: '' });
+      continue;
+    }
+    if (!isObject(item)) continue;
+    const revised = typeof item.revised_prompt === 'string' ? item.revised_prompt.trim() : '';
+    if (revised) revisedPrompts.push(revised);
+    const raw = item.b64_json ?? item.image_base64 ?? item.base64 ?? item.b64 ?? item.url ?? item.image_url?.url ?? item.image_url ?? item.data;
+    const ref = toImageRef(raw, item.output_format ?? item.mime_type ?? defaultFormat);
+    if (ref) images.push({ ref, revisedPrompt: revised });
+  }
+  return { images, revisedPrompts };
+}
+
+async function imagesApiOnce({ settings, model, prompt, referenceImages = [], signal, onUsage }) {
+  const timeout = requestSignal(signal, { idle: IDLE_TIMEOUT, absolute: ABSOLUTE_TIMEOUT, firstOutput: 0 });
+  const hasRefs = Array.isArray(referenceImages) && referenceImages.length > 0;
+  const nativeB64 = NATIVE_B64_IMAGE_MODELS.test(model);
+
+  const sendGenerations = async (payload, includeExtraBody = true) => {
+    await takeRate(settings, timeout.signal);
+    const bodyObj = includeExtraBody ? withExtraBody(payload, settings) : payload;
+    return providerFetch(imagesEndpointFor(settings.baseUrl, 'generations'), {
+      method: 'POST',
+      headers: headers(settings, false, 'chat'),
+      body: JSON.stringify(bodyObj),
+      signal: timeout.signal,
+      redirect: 'error',
+    }, settings);
+  };
+
+  const sendEdits = async includeResponseFormat => {
+    const { body, contentType, added } = buildImageEditForm({ model, prompt, referenceImages, nativeB64, includeResponseFormat });
+    if (!added) return null;
+    await takeRate(settings, timeout.signal);
+    return providerFetch(imagesEndpointFor(settings.baseUrl, 'edits'), {
+      method: 'POST',
+      headers: multipartHeadersFor(settings, contentType),
+      body,
+      signal: timeout.signal,
+      redirect: 'error',
+    }, settings);
+  };
+
+  try {
+    let response = null;
+    if (hasRefs) {
+      response = await sendEdits(!nativeB64);
+      if (response && !response.ok) {
+        const rejected = await upstreamError(response, settings.apiKey);
+        if ([400, 422].includes(response.status) && !nativeB64 && /response_format/i.test(rejected.message)) {
+          response = await sendEdits(false);
+        } else if ([404, 405, 501].includes(response.status)) {
+          response = null;
+        } else {
+          throw rejected;
+        }
+      }
+    }
+    if (!response) {
+      let payload = {
+        model,
+        prompt: String(prompt || '').trim() || 'Generate an image',
+        ...(nativeB64 ? {} : { response_format: 'b64_json' }),
+      };
+      let includeExtraBody = true;
+      for (let adjust = 0; adjust < 3; adjust++) {
+        response = await sendGenerations(payload, includeExtraBody);
+        if (response.ok) break;
+        const rejected = await upstreamError(response, settings.apiKey);
+        if ([400, 422].includes(response.status) && 'response_format' in payload && /response_format/i.test(rejected.message)) {
+          const { response_format: _rf, ...rest } = payload;
+          payload = rest;
+          continue;
+        }
+        if ([400, 422].includes(response.status) && includeExtraBody && withExtraBody(payload, settings) !== payload
+          && /unknown|unrecognized|unsupported|extra (?:field|input|parameter)|unexpected|not permitted|not allowed|invalid/i.test(rejected.message)) {
+          includeExtraBody = false;
+          continue;
+        }
+        throw rejected;
+      }
+    }
+    if (!response.ok) throw await upstreamError(response, settings.apiKey);
+    timeout.touch();
+    let body;
+    try { body = JSON.parse(await responseText(response, MAX_RESPONSE, () => timeout.touch())); }
+    catch (error) { throw new Error(`无法读取上游图片接口回复：${safeError(error, settings.apiKey)}`); }
+    checkAbort(signal);
+    const usage = body?.usage ? (responsesUsage(body.usage) ?? mergeUsage(null, body.usage)) : null;
+    if (usage) await onUsage?.(usage);
+    const { images, revisedPrompts } = parseImagesApiBody(body);
+    return { images, revisedPrompts, usage, finishReason: 'stop', toolCalls: [] };
+  } catch (error) {
+    throw completionError(error, { signal, timeout, key: settings.apiKey });
+  } finally { timeout.cleanup(); }
+}
+
+/**
+ * Calls the OpenAI-compatible Images API (`POST /images/generations`, or `/images/edits` when
+ * reference images are attached), honouring per-connection proxy, headers, extra body, concurrency
+ * and rate limits.
+ */
+export async function generateImagesApi(options) {
+  checkAbort(options.signal);
+  if (!options.settings?.baseUrl || !options.model) throw new Error('请先在设置中填写 API 地址和模型名称。');
+  const release = await acquireConcurrency(options.settings, options.signal);
+  try {
+    return await withOutputRetry(imagesApiOnce, { ...options, retries: 3, transportRetries: 3, httpRetries: 4, firstOutputTimeout: 0 });
+  } finally { release(); }
+}
+
+function isPublicImageAddress(address) {
+  try {
+    const parsed = ipaddr.process(address);
+    return parsed.range() === 'unicast' && (parsed.kind() === 'ipv4' || parsed.match(IPV6_GLOBAL_UNICAST, 3));
+  } catch { return false; }
+}
+
+function isBlockedImageHost(hostname) {
+  const host = String(hostname ?? '').toLowerCase().replace(/\.$/, '');
+  return host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || host === 'metadata';
+}
+
+function usesExplicitProxy(settings) {
+  if (settings?.proxyMode === 'direct') return false;
+  if (settings?.proxyMode === 'custom' && String(settings.proxyUrl ?? '').trim()) return true;
+  if (String(settings?.globalProxyUrl ?? '').trim()) return true;
+  return Boolean(process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || process.env.ALL_PROXY || process.env.all_proxy);
+}
+
+/**
+ * Downloads an HTTP(S) image returned by an image model/gateway so it can be validated as real
+ * raster bytes and stored locally. Enforces SSRF guards on third-party origins while still allowing
+ * same-origin URLs from the configured provider (e.g. self-hosted relays) and routing through the
+ * connection's proxy without leaking API credentials to third-party hosts.
+ */
+export async function fetchGeneratedImageBytes(rawUrl, settings, signal) {
+  checkAbort(signal);
+  let current = new URL(normalizeWebUrl(rawUrl));
+  let baseOrigin = '';
+  try { baseOrigin = new URL(String(settings?.baseUrl ?? '')).origin; } catch { baseOrigin = ''; }
+  const timeout = requestSignal(signal, { idle: 60_000, absolute: 120_000, firstOutput: 0 });
+  const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+  try {
+    for (let redirects = 0; ; redirects++) {
+      checkAbort(timeout.signal);
+      const sameOrigin = Boolean(baseOrigin) && current.origin === baseOrigin;
+      const host = current.hostname.replace(/^\[|\]$/g, '');
+      if (!sameOrigin) {
+        if (isBlockedImageHost(host)) throw new Error('图片链接指向本机或私有网络地址，已拒绝下载。');
+        if (isIP(host)) {
+          if (!isPublicImageAddress(host)) throw new Error('图片链接指向私有或保留 IP 地址，已拒绝下载。');
+        } else if (!usesExplicitProxy(settings)) {
+          let records;
+          try { records = await dnsLookup(host, { all: true, verbatim: true }); }
+          catch { throw new Error('无法解析图片链接的域名。'); }
+          if (!Array.isArray(records) || !records.length || records.some(r => !isPublicImageAddress(r?.address))) {
+            throw new Error('图片链接解析到私有或保留网络地址，已拒绝下载。');
+          }
+        }
+      }
+      const reqHeaders = sameOrigin
+        ? { ...headers(settings, false, 'chat'), Accept: 'image/png, image/jpeg, image/webp, image/gif, image/*;q=0.8' }
+        : { Accept: 'image/png, image/jpeg, image/webp, image/gif, image/*;q=0.8' };
+      delete reqHeaders['Content-Type'];
+      const response = await providerFetch(current.href, {
+        method: 'GET',
+        headers: reqHeaders,
+        signal: timeout.signal,
+        redirect: 'manual',
+      }, settings);
+      if (REDIRECTS.has(response.status)) {
+        const location = response.headers.get('location');
+        await response.body?.cancel?.().catch(() => {});
+        if (!location) throw new Error(`图片链接重定向缺少目标地址（HTTP ${response.status}）。`);
+        if (redirects >= 5) throw new Error('图片链接重定向次数过多。');
+        current = new URL(normalizeWebUrl(new URL(location, current).href));
+        continue;
+      }
+      if (!response.ok) {
+        await response.body?.cancel?.().catch(() => {});
+        throw new Error(`下载生成的图片失败（HTTP ${response.status}）。`);
+      }
+      const declaredLen = Number(response.headers.get('content-length'));
+      if (Number.isFinite(declaredLen) && declaredLen > MAX_IMAGE_BYTES) {
+        await response.body?.cancel?.().catch(() => {});
+        throw new Error('生成的图片超过 15 MB 上限。');
+      }
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error('图片响应内容为空。');
+      const chunks = [];
+      let total = 0;
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > MAX_IMAGE_BYTES) throw new Error('生成的图片超过 15 MB 上限。');
+          chunks.push(value);
+          timeout.touch();
+        }
+      } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+      return Buffer.concat(chunks, total);
+    }
+  } finally { timeout.cleanup(); }
 }
 
 export async function listModels(settings, signal) {

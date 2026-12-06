@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN" data-skin="gemini-light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>团队面板 · 360px 隔离预览</title>
+  <link rel="stylesheet" href="../app/dist/assets/index-BbYfWXft.css">
+  <link rel="stylesheet" href="../app/dist/team-panel.css">
+  <link rel="stylesheet" href="../app/dist/workspace-tabs.css">
+  <style>
+    /* Preview framing only: panel contents use the production styles unchanged. */
+    body { margin: 0; padding: 20px; overflow: auto; min-width: 360px; height: auto; }
+    .preview-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; }
+    .preview-controls button { padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: 8px; color: var(--text); background: var(--surface); cursor: pointer; }
+    .preview-controls button[aria-pressed="true"] { color: var(--accent); background: var(--accent-tonal); border-color: var(--accent); }
+    .preview-note { margin: 0 0 16px; max-width: 680px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+    .app-shell.preview-shell { width: 360px; height: 820px; max-height: calc(100dvh - 145px); min-height: 440px; border: 1px solid var(--line-strong); border-radius: 12px; }
+    .preview-shell > aside.right-panel { position: static; display: flex; flex-direction: column; width: 100%; min-width: 0; max-width: none; height: 100%; flex: 1; border: 0; }
+    .preview-shell .workspace-tab-panel { width: 100%; min-width: 0; height: 100%; display: flex; flex-direction: column; }
+  </style>
+</head>
+<body>
+  <nav class="preview-controls" aria-label="预览控制">
+    <button id="preview-theme" type="button" aria-pressed="false">切换深色</button>
+    <button id="preview-config" type="button" aria-pressed="true">运行前配置</button>
+    <button id="preview-running" type="button" aria-pressed="false">运行看板</button>
+  </nav>
+  <p class="preview-note" id="preview-note">360px · 真实生产样式与团队脚本 · 所有 fetch 均由本页模拟，不连接后端。配置提交进入运行看板，取消进入空态；顶部按钮可重置场景。</p>
+  <main class="app-shell preview-shell" data-skin="gemini-light">
+    <aside class="right-panel">
+      <div class="workspace-tab-panel">
+        <div class="right-tabs"><button type="button">工作区</button><button type="button">子代理</button></div>
+      </div>
+    </aside>
+  </main>
+  <script>
+    (() => {
+      const params = new URLSearchParams(location.search);
+      // Explicit panel height for short-window layout regression previews.
+      const previewHeight = Number(params.get('height'));
+      if (previewHeight >= 320 && previewHeight <= 1200) {
+        const shell = document.querySelector('.preview-shell');
+        shell.style.height = previewHeight + 'px';
+        shell.style.minHeight = '0';
+        shell.style.maxHeight = 'none';
+      }
+      let mode = params.get('mode') === 'running' ? 'running' : 'config';
+      let dark = params.get('theme') === 'dark';
+      const configuration = {
+        id: 'preview-configuration', sessionId: 'preview-session-198', name: '1.9.8 界面优化',
+        goal: '改善团队面板的信息层次与成员选择体验，并完成对话地图及构建核查。',
+        leaderProfileName: '默认连接', leaderModel: 'gemini-2.5-pro',
+        profiles: [
+          { id: 'primary', name: '主连接 · Gemini', defaultModel: 'gemini-2.5-pro' },
+          { id: 'review', name: '回归测试连接', defaultModel: 'gemini-2.5-flash' }
+        ],
+        members: [
+          { id: 'ui', name: '团队界面', role: '交互与成员选择', task: '优化团队面板内部视觉层次，实现查看和切换团队成员，保留完整任务和成员输出。', profile: '', model: '' },
+          { id: 'map', name: '对话地图', role: '地图视觉与交互', task: '优化对话地图导航、分支信息和消息定位，覆盖窄屏与明暗主题。', profile: 'primary', model: '' },
+          { id: 'build', name: '构建核查', role: '回归与打包验证', task: '验证成员模型配置与权限审批流程，执行回归测试并报告构建结果。', profile: 'review', model: 'gemini-2.5-flash' }
+        ]
+      };
+      const now = Date.now();
+      const team = {
+        id: 'preview-team-198', sessionId: configuration.sessionId, name: configuration.name,
+        goal: configuration.goal, status: 'running', mode: 'parallel', seq: 12,
+        createdAt: now - 240000, startedAt: now - 240000,
+        members: configuration.members.map((member, index) => ({ ...member,
+          status: index === 1 ? 'done' : 'running', startedAt: now - 180000,
+          text: index === 1 ? '已完成对话地图内部层级优化。\n支持消息定位、分支筛选和空态提示。\n检查：窄屏与明暗主题通过。' : '正在核对现有实现与测试结果。\n已复用现有团队成员、连接和模型语义。\n下一步：检查成员切换与配置提交，确保不引入未接通控件。'
+        })),
+        tasks: [
+          { id: 't-ui', memberId: 'ui', title: '优化团队面板和成员选择', detail: configuration.members[0].task, status: 'in_progress' },
+          { id: 't-map', memberId: 'map', title: '完善对话地图', detail: configuration.members[1].task, status: 'done' },
+          { id: 't-build', memberId: 'build', title: '执行构建与回归核查', detail: configuration.members[2].task, status: 'in_progress' }
+        ],
+        notes: [{ id: 'note1', memberId: 'map', kind: 'finding', text: '对话地图面板已完成，等待集成验收。', createdAt: now - 60000 }],
+        messages: [], approvals: []
+      };
+      // Do not fall back to native fetch: even unexpected requests stay isolated.
+      window.fetch = async (input, options = {}) => {
+        const url = new URL(typeof input === 'string' ? input : input.url, location.href);
+        const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
+        if (url.pathname === '/api/team-configurations') return json({ configurations: mode === 'config' ? [configuration] : [] });
+        if (url.pathname === '/api/team-configurations/' + configuration.id && options.method === 'POST') {
+          const body = JSON.parse(options.body || '{}');
+          if (body.cancel) mode = 'empty';
+          else {
+            for (const choice of body.members || []) Object.assign(team.members.find(member => member.id === choice.id) || {}, choice);
+            mode = 'running';
+          }
+          updateButtons();
+          return json({ ok: true });
+        }
+        if (url.pathname === '/api/teams') return json({ teams: mode === 'running' ? [{ id: team.id, status: team.status }] : [] });
+        if (url.pathname === '/api/teams/' + team.id) return json(team);
+        return json({ error: '隔离预览不支持此请求：' + url.pathname }, 404);
+      };
+      function updateButtons() {
+        document.querySelector('#preview-config').setAttribute('aria-pressed', String(mode === 'config'));
+        document.querySelector('#preview-running').setAttribute('aria-pressed', String(mode === 'running'));
+        document.querySelector('#preview-theme').setAttribute('aria-pressed', String(dark));
+        document.querySelector('#preview-theme').textContent = dark ? '切换浅色' : '切换深色';
+        const skin = dark ? 'gemini-dark' : 'gemini-light';
+        document.documentElement.dataset.skin = skin;
+        document.querySelector('.app-shell').dataset.skin = skin;
+      }
+      function switchMode(next) {
+        const url = new URL(location.href);
+        url.searchParams.set('mode', next);
+        url.searchParams.set('theme', dark ? 'dark' : 'light');
+        location.replace(url);
+      }
+      document.querySelector('#preview-theme').onclick = () => { dark = !dark; updateButtons(); };
+      document.querySelector('#preview-config').onclick = () => switchMode('config');
+      document.querySelector('#preview-running').onclick = () => switchMode('running');
+      updateButtons();
+    })();
+  </script>
+  <script type="module" src="../app/dist/team-panel.js"></script>
+</body>
+</html>

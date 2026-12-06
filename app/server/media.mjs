@@ -166,29 +166,57 @@ export function validateImageBytes(bytes) {
   return { mime, extension: MIME_EXT[mime], ...size };
 }
 
+export function decodeImageBase64(encoded) {
+  if (typeof encoded !== 'string') invalid('图片的 Base64 数据格式不正确。');
+  const compact = encoded.replace(/\s+/g, '');
+  if (!compact.length || compact.length > MAX_ENCODED_IMAGE) invalid('图片为空、编码不完整或超过 15 MB。');
+  const mod = compact.length % 4;
+  if (mod === 1) invalid('图片的 Base64 编码不正确。');
+  const padded = mod === 0 ? compact : compact + '='.repeat(4 - mod);
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(padded)) invalid('图片的 Base64 编码不正确。');
+  const bytes = Buffer.from(padded, 'base64');
+  if (!bytes.length || bytes.length > MAX_IMAGE_BYTES || bytes.toString('base64') !== padded) invalid('图片的 Base64 编码不正确。');
+  const size = validateImageBytes(bytes);
+  return { bytes, ...size };
+}
+
 export function decodeImageDataUri(uri) {
   const match = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/]*={0,2})$/i.exec(uri);
   if (!match) invalid('仅支持有效的 PNG、JPEG、WebP 或 GIF 内嵌图片。');
-  const mime = match[1].toLowerCase().replace('image/jpg', 'image/jpeg');
   const encoded = match[2];
   if (!encoded.length || encoded.length > MAX_ENCODED_IMAGE || encoded.length % 4 !== 0) invalid('图片为空、编码不完整或超过 15 MB。');
   const bytes = Buffer.from(encoded, 'base64');
   if (bytes.length > MAX_IMAGE_BYTES || bytes.toString('base64') !== encoded) invalid('图片的 Base64 编码不正确。');
-  const size = ({ 'image/png': png, 'image/jpeg': jpeg, 'image/webp': webp, 'image/gif': gif })[mime](bytes);
-  return { bytes, mime, extension: MIME_EXT[mime], ...size };
+  // Validate actual raster headers/content rather than trusting the declared data-URI MIME,
+  // because image gateways frequently wrap JPEG or WebP bytes under an image/png label.
+  const image = validateImageBytes(bytes);
+  return { bytes, ...image };
 }
 
 export class ArtifactStore {
   constructor(directory) { this.directory = directory; }
-  async save(uri) {
-    const image = decodeImageDataUri(uri);
+  async writeValidated(bytes, image) {
     const id = randomBytes(18).toString('hex');
     const filename = `${id}.${image.extension}`;
-    await atomicWrite(path.join(this.directory, filename), image.bytes);
+    await atomicWrite(path.join(this.directory, filename), bytes);
     return {
       id, url: `/api/artifacts/${filename}`, downloadUrl: `/api/artifacts/${filename}?download=1`,
       mime: image.mime, name: `image-${id.slice(0, 8)}.${image.extension}`, width: image.width, height: image.height,
     };
+  }
+  async save(uri) {
+    const image = decodeImageDataUri(uri);
+    return this.writeValidated(image.bytes, image);
+  }
+  async saveBytes(bytes) {
+    const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+    const image = validateImageBytes(buffer);
+    return this.writeValidated(buffer, image);
+  }
+  async saveBase64(encoded) {
+    const value = typeof encoded === 'string' ? encoded.trim() : '';
+    const image = /^data:image\//i.test(value) ? decodeImageDataUri(value) : decodeImageBase64(value);
+    return this.writeValidated(image.bytes, image);
   }
   async resolve(filename) {
     if (!ARTIFACT_NAME.test(filename)) throw new HttpError(404, '图片不存在。');

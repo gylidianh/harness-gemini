@@ -349,7 +349,7 @@ export function startRelay({
   relayToken = process.env.RELAY_TOKEN ?? '',
   pairCodeHash = process.env.PAIR_CODE_HASH ?? '',
   trustProxy = process.env.TRUST_PROXY ?? '',
-  sharedDir = path.join(HERE, '..', 'app', 'shared'),
+  sharedDir = path.join(HERE, '..', 'src', 'shared'),
   vapid: vapidKeys = null,
   vapidSubject = '',
   fetchImpl = globalThis.fetch,

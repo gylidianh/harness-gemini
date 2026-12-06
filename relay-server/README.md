@@ -12,17 +12,17 @@
 | 免服务器直连（默认） | 不需要 | 手机 → 这台电脑的局域网端口；出门时电脑自己跑 Cloudflare 隧道 | 没有 |
 | 自建中继（本目录） | 需要 | 手机 → 你的 VPS → 电脑主动连出去 | 有 |
 
-两条路**共用同一个手机页和同一套协议**：直连监听器（`app/server/remote-direct.mjs`）提供
+两条路**共用同一个手机页和同一套协议**：直连监听器（`src/server/remote-direct.mjs`）提供
 同样的 `/pair`、`/phone/stream`、`/phone/invoke`，只是把"往 VPS 发一帧"换成"直接在本机执行"。
 所以这个目录仍然值得保留：固定地址、内网穿透不用折腾、以及唯一能锁屏通知的那条路。
 
-> **手机页的唯一来源是 `app/remote/`。** 本目录下的 `phone.html`、`sw.js`、`device-store.mjs`
+> **手机页的唯一来源是 `src/remote/`。** 本目录下的 `phone.html`、`sw.js`、`device-store.mjs`
 > 是发给 VPS 的副本，与那边逐字节相同——`tests/remote-direct.mjs` 会核对，改一处忘了另一处会直接变红。
 > 部署时按下面的 `scp` 命令把这三个文件一起传上去即可。
 
 ## 为什么是"电脑主动连出去"
 
-Harness 主程序的服务仍然只听 `127.0.0.1`（`app/server/index.mjs` 里那条硬校验没有动）。
+Harness 主程序的服务仍然只听 `127.0.0.1`（`src/server/index.mjs` 里那条硬校验没有动）。
 所以这里不开放任何入口到家里网络：桌面端启动后**主动**连 `wss/https` 到这台 VPS，家里
 不用端口映射、不用改防火墙、公网 IP 变了也不影响。
 
@@ -41,7 +41,7 @@ Harness 主程序的服务仍然只听 `127.0.0.1`（`app/server/index.mjs` 里�
 # 1. 取代码：relay-server 整个目录（含 server/push/phone/sw/device-store）+ 一份共享协议模块
 mkdir -p /opt/harness-relay/shared && cd /opt/harness-relay
 scp -r user@desktop:".../relay-server/*" .
-scp user@desktop:".../app/shared/relay-protocol.mjs" shared/
+scp user@desktop:".../src/shared/relay-protocol.mjs" shared/
 
 # 2. 生成配置
 node /path/to/relay-server/make-config.mjs     # 记下 RELAY_TOKEN / PAIR_CODE_HASH / 配对码
