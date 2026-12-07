@@ -1,14 +1,15 @@
 {
-  "version": "2.0.9",
-  "release": "https://github.com/gylidianh/harness-gemini/releases/tag/v2.0.9",
-  "installerSha256": "0a9934c5cbf8985c3401ea372eb9b006b81c1260df6b211c3dfc99d559587723",
-  "appArchiveSha256": "9ebabb8e721e9bf1807028e8ea879134f251d718b3c7dc01409f11e2774dc2d8",
-  "scope": "Desktop, server, shared modules, full editable UI, generated assets, remote pages and licenses",
+  "version": "2.1.0",
+  "release": "https://github.com/gylidianh/harness-gemini/releases/tag/v2.1.0",
+  "installerSha256": "ac8b8e90380ecc51ca7fedb9d3986781c8e10fdf74b79b2e0b054db16c07636f",
+  "appArchiveSha256": "e8f8f305ed3f59a3c044b869b6afe65691078d1c29d70ebf6e283df745768154",
+  "scope": "Desktop, server, shared modules, complete editable UI, generated assets, remote/relay pages and licenses",
   "excluded": [
     "node_modules",
     "personal settings",
-    "runtime data",
-    "logs",
+    "sessions and workspace files",
+    "build logs and backups",
+    "raw E2E reports",
     "local absolute paths"
   ],
   "archiveComparison": [
@@ -634,12 +635,12 @@
     },
     {
       "path": "app/dist/session-tools.css",
-      "archiveSha256": "1966d240e842178a669e2738e31c2c5d89619d3807839a03e21c96da2822e562",
+      "archiveSha256": "18cda8b070e1ce240f1ea29db1468d49fd46b29742523f3dd72124c2813ce298",
       "comparison": "byte-identical"
     },
     {
       "path": "app/dist/session-tools.js",
-      "archiveSha256": "a82ac3d11ff9d6393494769b5e98b87aaadbb5178568d58fc30f960b11af7037",
+      "archiveSha256": "9d824cbfc3a9587b77b0c760c525753d36361f857e71c366328eb0e893ce82e6",
       "comparison": "byte-identical"
     },
     {
@@ -659,12 +660,12 @@
     },
     {
       "path": "app/dist/src/api.js",
-      "archiveSha256": "980bd10d6183dcdc1a635a89205b001a51c90572cb00bb7af858181e0a3f1a03",
+      "archiveSha256": "6fb704c2d94bfb0cc7bf94d8ad98239ee0f24ddac73b24cf2c2fce8caca7351c",
       "comparison": "byte-identical"
     },
     {
       "path": "app/dist/src/app.js",
-      "archiveSha256": "9730687e12b9cf31dcd17d0e87ce6fc3048ea1bff7ffd7bf985a93849ec8b9a0",
+      "archiveSha256": "f2790acdb35d20e2a24dae76a7ab86d0c8d79cbd06a0f1e6879a95ae5921bead",
       "comparison": "byte-identical"
     },
     {
@@ -804,8 +805,8 @@
     },
     {
       "path": "app/package.json",
-      "archiveSha256": "e3e916baa1c01787a1c5119e13c087d4b85c225043f0f7e59a941c1a7b59d127",
-      "comparison": "metadata equal; source retains development scripts"
+      "archiveSha256": "5c13cf719b7fd979fb2dd003222bf104394d004c619c3433744eda0f7b6c0e80",
+      "comparison": "semantic metadata match; development scripts retained in source"
     },
     {
       "path": "app/remote/device-store.mjs",
@@ -824,7 +825,7 @@
     },
     {
       "path": "app/server/app.mjs",
-      "archiveSha256": "fcffc7d19cc3167704c5e0494dd4d5ea85dfd6b59ce4ee308656b2f630b4217e",
+      "archiveSha256": "44423466986b9e628c7bfb671c297d9649a538860229a8b4736a87a2b4717736",
       "comparison": "byte-identical"
     },
     {
@@ -860,6 +861,11 @@
     {
       "path": "app/server/control-plane.mjs",
       "archiveSha256": "759d9d87d42f9a2156d46ab1b331ed40833bd571266c835c6e21ebb9d1205efe",
+      "comparison": "byte-identical"
+    },
+    {
+      "path": "app/server/deletion.mjs",
+      "archiveSha256": "4bdb09471f0e48d92c5193d435cf83a71f375f31de6ea3b116c4fcffb3161f4e",
       "comparison": "byte-identical"
     },
     {
@@ -964,7 +970,7 @@
     },
     {
       "path": "app/server/file-changes.mjs",
-      "archiveSha256": "71e2a5cca8c594599681cc6132e805917cbff3522d0b329a442d3db5f4047607",
+      "archiveSha256": "29e66c56b6f1801fe19eebdc8e97fb05a8eca7d0889a2df2c2cfaf3df332bfa7",
       "comparison": "byte-identical"
     },
     {
@@ -1064,7 +1070,7 @@
     },
     {
       "path": "app/server/store.mjs",
-      "archiveSha256": "3fb7745ce862e3a4c2111dc2fb570d40e0774f91c9b8ce6b5281d9d23b3b7eb0",
+      "archiveSha256": "c063c48af67c4041cee27bc0a5923adaab479d45b691f6d74a9354e89958e24e",
       "comparison": "byte-identical"
     },
     {
@@ -1776,13 +1782,13 @@
     },
     {
       "path": "app/dist/session-tools.css",
-      "bytes": 12632,
-      "sha256": "1966d240e842178a669e2738e31c2c5d89619d3807839a03e21c96da2822e562"
+      "bytes": 15516,
+      "sha256": "18cda8b070e1ce240f1ea29db1468d49fd46b29742523f3dd72124c2813ce298"
     },
     {
       "path": "app/dist/session-tools.js",
-      "bytes": 51164,
-      "sha256": "a82ac3d11ff9d6393494769b5e98b87aaadbb5178568d58fc30f960b11af7037"
+      "bytes": 60818,
+      "sha256": "9d824cbfc3a9587b77b0c760c525753d36361f857e71c366328eb0e893ce82e6"
     },
     {
       "path": "app/dist/settings-layout.js",
@@ -1801,13 +1807,13 @@
     },
     {
       "path": "app/dist/src/api.js",
-      "bytes": 18616,
-      "sha256": "980bd10d6183dcdc1a635a89205b001a51c90572cb00bb7af858181e0a3f1a03"
+      "bytes": 22707,
+      "sha256": "6fb704c2d94bfb0cc7bf94d8ad98239ee0f24ddac73b24cf2c2fce8caca7351c"
     },
     {
       "path": "app/dist/src/app.js",
-      "bytes": 128952,
-      "sha256": "9730687e12b9cf31dcd17d0e87ce6fc3048ea1bff7ffd7bf985a93849ec8b9a0"
+      "bytes": 134769,
+      "sha256": "f2790acdb35d20e2a24dae76a7ab86d0c8d79cbd06a0f1e6879a95ae5921bead"
     },
     {
       "path": "app/dist/src/browser-panel.js",
@@ -1951,13 +1957,13 @@
     },
     {
       "path": "app/package-lock.json",
-      "bytes": 115170,
-      "sha256": "2153312d1e26b0e829a36d0c473d3786fefab4cc6a29769ce278eb312759890d"
+      "bytes": 112161,
+      "sha256": "0854af062c495d1dd921075d3e61ce316330dec0641c6fa85cdb336387576622"
     },
     {
       "path": "app/package.json",
       "bytes": 925,
-      "sha256": "a28718ebfd2d2a271b0a20325d75b642f345b2591041eaa370de9d7b2b6abfef"
+      "sha256": "6a7f72f1752b512e1c5456fbe37c9241be52beaa2992e13fab9d97752e4772ef"
     },
     {
       "path": "app/remote/device-store.mjs",
@@ -1976,8 +1982,8 @@
     },
     {
       "path": "app/server/app.mjs",
-      "bytes": 195673,
-      "sha256": "fcffc7d19cc3167704c5e0494dd4d5ea85dfd6b59ce4ee308656b2f630b4217e"
+      "bytes": 202943,
+      "sha256": "44423466986b9e628c7bfb671c297d9649a538860229a8b4736a87a2b4717736"
     },
     {
       "path": "app/server/assistant-persona.mjs",
@@ -2013,6 +2019,11 @@
       "path": "app/server/control-plane.mjs",
       "bytes": 30578,
       "sha256": "759d9d87d42f9a2156d46ab1b331ed40833bd571266c835c6e21ebb9d1205efe"
+    },
+    {
+      "path": "app/server/deletion.mjs",
+      "bytes": 11410,
+      "sha256": "4bdb09471f0e48d92c5193d435cf83a71f375f31de6ea3b116c4fcffb3161f4e"
     },
     {
       "path": "app/server/downloads.mjs",
@@ -2116,8 +2127,8 @@
     },
     {
       "path": "app/server/file-changes.mjs",
-      "bytes": 23724,
-      "sha256": "71e2a5cca8c594599681cc6132e805917cbff3522d0b329a442d3db5f4047607"
+      "bytes": 27850,
+      "sha256": "29e66c56b6f1801fe19eebdc8e97fb05a8eca7d0889a2df2c2cfaf3df332bfa7"
     },
     {
       "path": "app/server/http-agent.mjs",
@@ -2216,8 +2227,8 @@
     },
     {
       "path": "app/server/store.mjs",
-      "bytes": 70233,
-      "sha256": "3fb7745ce862e3a4c2111dc2fb570d40e0774f91c9b8ce6b5281d9d23b3b7eb0"
+      "bytes": 78246,
+      "sha256": "c063c48af67c4041cee27bc0a5923adaab479d45b691f6d74a9354e89958e24e"
     },
     {
       "path": "app/server/subagent.mjs",
@@ -2305,6 +2316,11 @@
       "sha256": "739ac76bc92d85276c0169434e25136efa75725a81d3ba265af4ec5fc796fbd9"
     },
     {
+      "path": "app/THIRD-PARTY-NOTICES.md",
+      "bytes": 9151,
+      "sha256": "07b1d58bfccf50b6be502b3a1dd9059cb2048b21d78243c7c255f82f4a6db79b"
+    },
+    {
       "path": "app/third-party/ZCode-LICENSE.txt",
       "bytes": 11344,
       "sha256": "606c36baf38b973227273df12a74930e4b4137280eea835c5cd623aa4553c13b"
@@ -2313,11 +2329,6 @@
       "path": "app/third-party/ZCode-NOTICE.md",
       "bytes": 28872,
       "sha256": "6bd5e85b48a192ce100a9e5e0636e3a90d3f6e1ac1c4fe74369e13bd79bb4c45"
-    },
-    {
-      "path": "app/THIRD-PARTY-NOTICES.md",
-      "bytes": 9151,
-      "sha256": "07b1d58bfccf50b6be502b3a1dd9059cb2048b21d78243c7c255f82f4a6db79b"
     },
     {
       "path": "app/ui/assets/brand-wordmark-CIbor7UQ.png",
@@ -2701,8 +2712,8 @@
     },
     {
       "path": "app/ui/modules/session-tools.js",
-      "bytes": 51164,
-      "sha256": "a82ac3d11ff9d6393494769b5e98b87aaadbb5178568d58fc30f960b11af7037"
+      "bytes": 60818,
+      "sha256": "9d824cbfc3a9587b77b0c760c525753d36361f857e71c366328eb0e893ce82e6"
     },
     {
       "path": "app/ui/modules/settings-layout.js",
@@ -2796,13 +2807,13 @@
     },
     {
       "path": "app/ui/src/api.js",
-      "bytes": 18624,
-      "sha256": "3de9b9867f3f74a4f74fa8089f408498574d0a15c5343f77d54b714de9176c9f"
+      "bytes": 22715,
+      "sha256": "c5decaf6c9aeff6e67f52609764ded0836163e5fc90a02978769bddb8c34e643"
     },
     {
       "path": "app/ui/src/app.js",
-      "bytes": 128992,
-      "sha256": "7225f54089e58d789f301528d07bd850f11f3b5230c36bd9bd4ba7ac418e8973"
+      "bytes": 134809,
+      "sha256": "c676361a985890067fec1eba6b513633df2b228893b149dd81b59c52f50768ad"
     },
     {
       "path": "app/ui/src/browser-panel.js",
@@ -2936,8 +2947,8 @@
     },
     {
       "path": "app/ui/styles/modules/session-tools.css",
-      "bytes": 12632,
-      "sha256": "1966d240e842178a669e2738e31c2c5d89619d3807839a03e21c96da2822e562"
+      "bytes": 15516,
+      "sha256": "18cda8b070e1ce240f1ea29db1468d49fd46b29742523f3dd72124c2813ce298"
     },
     {
       "path": "app/ui/styles/modules/settings-ui.css",
@@ -2983,6 +2994,41 @@
       "path": "app/ui/vendor/vendor-deps.js",
       "bytes": 676606,
       "sha256": "5d210bb224104e9889e37f6167ba899824e7e6d64d46597005415e419fce45c6"
+    },
+    {
+      "path": "relay-server/device-store.mjs",
+      "bytes": 3020,
+      "sha256": "413ea2aa47ce71a90ef0ed668caacff799b28b68e80cd2baed9fb5b082d8c380"
+    },
+    {
+      "path": "relay-server/make-config.mjs",
+      "bytes": 2063,
+      "sha256": "28cf21f9a689fe4ab933e2e6ac0b61274fa0c12652eb8502118ba74336015e42"
+    },
+    {
+      "path": "relay-server/phone.html",
+      "bytes": 92132,
+      "sha256": "b202663a79ccf04a1866ee19de8ab1157d5b649ddbe1eb3ca7fe6295da19716b"
+    },
+    {
+      "path": "relay-server/push.mjs",
+      "bytes": 7989,
+      "sha256": "54bda05fa64a707996d84f8dc51639ee2fd304ee49f1ca686baed09f276f19a8"
+    },
+    {
+      "path": "relay-server/README.md",
+      "bytes": 8614,
+      "sha256": "570eabbfeffa10239a559185c243d52cb3708e8aeca286a4fc23a675f4e5b765"
+    },
+    {
+      "path": "relay-server/server.mjs",
+      "bytes": 32888,
+      "sha256": "603ea46fe6c4ecbab4c34f91af705e29df53f369478fb6331ee37a786c05490c"
+    },
+    {
+      "path": "relay-server/sw.js",
+      "bytes": 5763,
+      "sha256": "1af4736ccab9e584a9f3dcfc7ace136169869e6e6200e935ac816661037f3a8c"
     }
   ]
 }

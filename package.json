@@ -1,9 +1,9 @@
 {
   "name": "harness-gemini-development",
-  "version": "2.0.9",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
-  "description": "Development and packaging tools for Harness Gemini 2.0.9",
+  "description": "Development and packaging tools for Harness Gemini 2.1.0",
   "engines": {
     "node": ">=22.12"
   },
@@ -19,7 +19,9 @@
     "verify:ui": "npm run verify:ui --prefix app",
     "test:browser": "node tests/browser-canvas-bridge.mjs",
     "test:chromium": "node tests/browser-input-electron.cjs",
-    "test:network": "node --test tests/network-addresses.mjs"
+    "test:network": "node --test tests/network-addresses.mjs",
+    "test:deletion": "node --test tests/deletion-tree.mjs tests/file-changes-deletion.mjs tests/session-deletion.mjs tests/session-deletion-concurrency.mjs tests/session-delete-progress-ui.mjs",
+    "test:deletion:e2e": "node tests/session-deletion-e2e.mjs"
   },
   "devDependencies": {
     "electron": "44.7.2",

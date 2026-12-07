@@ -27,3 +27,8 @@ coverage/
 *.exe
 *.blockmap
 *.report.json
+
+# Local deletion E2E evidence can contain machine-specific paths
+session-deletion-e2e-report/
+session-deletion-e2e-evidence/
+*-report.json

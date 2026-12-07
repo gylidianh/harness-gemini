@@ -40,6 +40,7 @@ import {
 } from '../model-selector.js';
 import {
   createSessionToolsUI,
+  createSessionDeleteProgressStore,
   mergeSessionIntoList as hgMergeSession,
 } from '../session-tools.js';
 import { createFileChangesUI } from '../file-changes.js';
@@ -179,6 +180,10 @@ export function App() {
   const [previewCopyState, setPreviewCopyState] = React.useState('idle');
   const [deleteTarget, setDeleteTarget] = React.useState(null);
   const [deletingBusy, setDeletingBusy] = React.useState(false);
+  const [deleteError, setDeleteError] = React.useState('');
+  const deletingRef = React.useRef(false);
+  const deleteProgressRef = React.useRef(null);
+  if (!deleteProgressRef.current) deleteProgressRef.current = createSessionDeleteProgressStore();
   const [workspaceRevision, setWorkspaceRevision] = React.useState(0);
   const [toast, setToast] = React.useState(null);
   const [completionNotices, setCompletionNotices] = React.useState([]);
@@ -593,7 +598,7 @@ export function App() {
   }, []);
 
   const mergeLoadedSession = React.useCallback((sessionObj) => {
-    if (!sessionObj?.id) return;
+    if (!sessionObj?.id || purgedIdsRef.current.has(sessionObj.id)) return;
     const normalized = normalizeSessionRecord(sessionObj);
     setSessionMap((prev) => ({ ...prev, [normalized.id]: normalized }));
     setSessions((prevList) => hgMergeSession(normalized, prevList));
@@ -602,8 +607,9 @@ export function App() {
   const refreshSessionsList = React.useCallback(async () => {
     const res = await api.sessions();
     const list = Array.isArray(res) ? res : res.sessions || [];
-    setSessions(sortSessionList(list));
-    return list;
+    const visible = list.filter((item) => !purgedIdsRef.current.has(item.id));
+    setSessions(sortSessionList(visible));
+    return visible;
   }, []);
 
   bindBranchHost({
@@ -1008,6 +1014,11 @@ export function App() {
 
   React.useEffect(() => {
     const onGlobalKeyDown = (ev) => {
+      if (deletingRef.current && (ev.key === 'Escape' ||
+          ((ev.ctrlKey || ev.metaKey) && ['f', 'k', ','].includes(ev.key.toLowerCase())))) {
+        ev.preventDefault();
+        return;
+      }
       if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === 'f') {
         ev.preventDefault();
         let selectedSeed = '';
@@ -1048,7 +1059,7 @@ export function App() {
         if (activeEl instanceof Element && activeEl.closest('.right-panel')) return;
 
         setPreviewArtifact(null);
-        if (!deletingBusy) setDeleteTarget(null);
+        if (!deletingRef.current) setDeleteTarget(null);
         if (rightPanelOpen && !previewArtifact && !deleteTarget) {
           setRightPanelOpen(false);
         }
@@ -1425,6 +1436,7 @@ export function App() {
       (!textToSend && !attachmentsToSend.length) ||
       (!isAutoResume && activeRunState) ||
       creatingRef.current ||
+      deletingRef.current ||
       booting ||
       quickSavingRef.current
     ) {
@@ -1558,6 +1570,7 @@ export function App() {
       if (
         runEntry.finished ||
         runEntry.deleted ||
+        runEntry.deleting ||
         activeRunsRef.current.get(targetSessionId) !== runEntry
       ) {
         return;
@@ -1914,10 +1927,10 @@ export function App() {
       }
     } finally {
       clearTimeout(runEntry.stopTimer);
-      if (!runEntry.finished && !runEntry.deleted) {
+      if (!runEntry.finished && !runEntry.deleted && !runEntry.deleting) {
         try {
           const fresh = await api.session(targetSessionId);
-          if (activeRunsRef.current.get(targetSessionId) === runEntry) {
+          if (activeRunsRef.current.get(targetSessionId) === runEntry && !runEntry.deleted && !runEntry.deleting) {
             mergeLoadedSession(fresh);
           }
         } catch {
@@ -2013,35 +2026,45 @@ export function App() {
     }
   };
 
+  const refreshAfterDelete = () => {
+    // Reconciliation is not part of deletion: release the modal/lock without awaiting this GET.
+    refreshSessionsList().catch(() => {
+      showToast('列表暂时刷新失败，请稍后刷新核对删除结果；未完成的清理可以重试。', 'error');
+    });
+  };
+
   const handleConfirmSingleDelete = async (explicitSession = deleteTarget) => {
     const target = explicitSession?.id ? explicitSession : deleteTarget;
-    if (!target?.id || deletingBusy) return;
+    if (!target?.id || deletingRef.current) return;
     if (target.locked) {
       showToast('此对话已锁定，请先解锁后再删除', 'error');
       setDeleteTarget(null);
       return;
     }
 
+    // The synchronous ref guards even two clicks in the same React render.
+    deletingRef.current = true;
     const sid = target.id;
     const runEntry = activeRunsRef.current.get(sid);
+    setDeleteError('');
+    deleteProgressRef.current.begin(runEntry ? 'stopping' : 'preparing');
+    setDeleteTarget(target); // Shift+click skips confirmation, never the progress dialog.
     setDeletingBusy(true);
 
     try {
       if (runEntry) {
         runEntry.deleting = true;
         await api.stop(sid);
+        runEntry.stopping = true;
         runEntry.controller.abort();
       }
-      const res = await api.deleteSession(sid);
+      const res = await api.deleteSession(sid, { onProgress: deleteProgressRef.current.update });
       if (runEntry) {
         runEntry.deleting = false;
         runEntry.deleted = res?.recordDeleted === true;
       }
-      if (res?.recordDeleted) {
-        purgeRemovedSessionIds([sid]);
-      }
+      if (res?.recordDeleted) purgeRemovedSessionIds([sid]);
       setDeleteTarget(null);
-      await refreshSessionsList().catch(() => {});
 
       const statusText = res?.cleanupComplete
         ? '对话记录及关联数据已清理完成'
@@ -2060,47 +2083,59 @@ export function App() {
         runEntry.deleting = false;
         runEntry.deleted = false;
       }
-      refreshSessionsList().catch(() => {});
-      showToast(err.message, 'error');
+      const message = `${err.message} 尚未确认删除完成，已请求刷新列表。断开进度连接不会取消后台清理，请核对列表后重试未完成项。`;
+      setDeleteError(message);
+      showToast(message, 'error');
     } finally {
+      deletingRef.current = false;
       setDeletingBusy(false);
+      refreshAfterDelete();
     }
   };
 
   const handleConfirmBulkDelete = async ({ includePinned = true } = {}) => {
-    if (deletingBusy) return;
-    const candidateIds = sessions
+    if (deletingRef.current) return;
+    deletingRef.current = true;
+    const candidateIds = new Set(sessions
       .filter((s) => !s.locked && (includePinned || !s.pinned))
-      .map((s) => s.id);
-
+      .map((s) => s.id));
+    // Retain entries: stopping the browser stream can remove them from activeRunsRef before result.
+    const runEntries = [...activeRunsRef.current.entries()].filter(([sid]) => candidateIds.has(sid));
+    for (const [, entry] of runEntries) entry.deleting = true;
+    setDeleteError('');
+    deleteProgressRef.current.begin();
+    setDeleteTarget((previous) => previous?.mode === 'bulk' ? previous : { mode: 'bulk' });
     setDeletingBusy(true);
+
+    let streamsAborted = false;
+    const abortStoppedStreams = () => {
+      if (streamsAborted) return;
+      streamsAborted = true;
+      for (const [, entry] of runEntries) {
+        entry.stopping = true;
+        entry.controller.abort();
+      }
+    };
+    const onProgress = (progress) => {
+      deleteProgressRef.current.update(progress);
+      // The backend stops all tasks first, in parallel. Never abort their browser streams before
+      // that acknowledgement, and never send a serial loop of frontend /stop requests.
+      if (['records', 'archives', 'workspaces', 'references', 'artifacts', 'file-changes', 'metadata', 'complete'].includes(progress.phase)) {
+        abortStoppedStreams();
+      }
+    };
+
     try {
-      for (const sid of candidateIds) {
-        const runEntry = activeRunsRef.current.get(sid);
-        if (runEntry) {
-          runEntry.deleting = true;
-          try {
-            await api.stop(sid);
-          } catch {
-            // Ignore stop error before bulk delete.
-          }
-          runEntry.controller.abort();
-        }
-      }
-
-      const res = await api.bulkDeleteSessions({ includePinned });
+      const res = await api.bulkDeleteSessions({ includePinned }, { onProgress });
       const deletedIds = Array.isArray(res?.deletedIds) ? res.deletedIds : [];
-      for (const sid of candidateIds) {
-        const runEntry = activeRunsRef.current.get(sid);
-        if (runEntry) {
-          runEntry.deleting = false;
-          runEntry.deleted = deletedIds.includes(sid);
-        }
+      const deletedSet = new Set(deletedIds);
+      for (const [sid, entry] of runEntries) {
+        entry.deleting = false;
+        entry.deleted = deletedSet.has(sid);
       }
-
+      abortStoppedStreams(); // Also supports a JSON-only service with no progress events.
       purgeRemovedSessionIds(deletedIds);
       setDeleteTarget(null);
-      await refreshSessionsList().catch(() => {});
 
       const summaryMsg =
         `已删除 ${res?.deletedCount ?? deletedIds.length} 个对话` +
@@ -2109,28 +2144,20 @@ export function App() {
         (res?.failedCount ? `；${res.failedCount} 个对话记录未删除，请重试` : '') +
         (res?.cleanupFailedCount
           ? `；${res.cleanupFailedCount} 个记录已删除但关联清理未完成，可再次一键删除重试`
-          : '') +
-        (res?.skippedRunningCount ? `；${res.skippedRunningCount} 个仍在运行，已保留` : '') +
-        (res?.cleanupFailures?.length || res?.failures?.length
-          ? ` 详情：${[...(res.cleanupFailures || []), ...(res.failures || [])]
-              .slice(0, 3)
-              .map((f) => `${f.id || ''} ${f.stage || 'record'}: ${f.path || ''} ${f.message}`)
-              .join('；')}`
-          : '');
-
+          : '；关联清理已完成');
       showToast(summaryMsg, res?.failedCount || res?.cleanupFailedCount ? 'error' : 'info');
     } catch (err) {
-      for (const sid of candidateIds) {
-        const runEntry = activeRunsRef.current.get(sid);
-        if (runEntry) {
-          runEntry.deleting = false;
-          runEntry.deleted = false;
-        }
+      for (const [, entry] of runEntries) {
+        entry.deleting = false;
+        entry.deleted = false;
       }
-      refreshSessionsList().catch(() => {});
-      showToast(err.message, 'error');
+      const message = `${err.message} 尚未确认删除完成，已请求刷新列表。断开进度连接不会取消后台清理，请核对列表后重试未完成项。`;
+      setDeleteError(message);
+      showToast(message, 'error');
     } finally {
+      deletingRef.current = false;
       setDeletingBusy(false);
+      refreshAfterDelete();
     }
   };
 
@@ -2229,7 +2256,8 @@ export function App() {
   };
 
   const handleDeleteRowClick = (sessionItem, ev) => {
-    if (!sessionItem) return;
+    if (!sessionItem || deletingRef.current) return;
+    setDeleteError('');
     if (sessionItem.locked) {
       showToast('此对话已锁定，请先点击锁图标解锁后再删除', 'error');
       return;
@@ -2242,6 +2270,8 @@ export function App() {
   };
 
   const handleRequestBulkDelete = () => {
+    if (deletingRef.current) return;
+    setDeleteError('');
     setDeleteTarget({ mode: 'bulk' });
   };
 
@@ -3339,7 +3369,11 @@ export function App() {
         sessions,
         runningMap,
         busy: deletingBusy,
-        onCancel: () => setDeleteTarget(null),
+        progressStore: deleteProgressRef.current,
+        error: deleteError,
+        onCancel: () => {
+          if (!deletingRef.current) setDeleteTarget(null);
+        },
         onConfirmSingle: handleConfirmSingleDelete,
         onConfirmBulk: handleConfirmBulkDelete,
       }),

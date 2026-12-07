@@ -1,6 +1,7 @@
 ﻿import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { DeletionProgress, mapLimit, removeFile, removeTree } from './deletion.mjs';
 import { DEFAULT_CONTEXT_WINDOW, MAX_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW, isValidContextWindow } from './context.mjs';
 import { atomicWrite, boundedString, HttpError, isObject, readJson, requireObject, safeError } from './util.mjs';
 import { identityCodec, isSealedSecret } from './secret.mjs';
@@ -365,6 +366,7 @@ export class Store {
     this.deletionQueues = new Map();
     this.deletingSessions = new Set();
     this.deletedSessions = new Set();
+    this.maintenanceQueue = Promise.resolve();
   }
 
   async init() {
@@ -767,7 +769,22 @@ export class Store {
   }
 
   /** Create a session's directory on demand. A read never rewrites the session record. */
+  assertSessionActive(id) {
+    const key = String(id).toLowerCase();
+    if (this.deletingSessions.has(key) || this.deletedSessions.has(key)) throw new HttpError(409, '此会话正在删除或已经删除。');
+  }
+
+  // Serialize complete top-level cleanup/fork transactions. Internal batch prepares
+  // still run four-way; other requests cannot borrow an unfinished batch result or
+  // fork a picture reference between the final reference scan and its unlink.
+  maintain(action) {
+    const operation = this.maintenanceQueue.catch(() => {}).then(action);
+    this.maintenanceQueue = operation.catch(() => {});
+    return operation;
+  }
+
   async ensureSessionWorkspace(session) {
+    this.assertSessionActive(session.id);
     const target = this.sessionWorkspace(session);
     await fs.mkdir(target, { recursive: true, mode: 0o700 });
     return target;
@@ -901,7 +918,11 @@ export class Store {
    * 记住父会话、父标题和分叉点。父会话不变；子会话是普通会话，可以继续聊、置顶、删除。
    * 正在生成中的回复不能作为分叉点：那会把半句话固定成历史。
    */
-  async forkSession(id, { messageId = null, messageIndex = null, title = null } = {}) {
+  forkSession(id, options = {}) {
+    return this.maintain(() => { this.assertSessionActive(id); return this.performForkSession(id, options); });
+  }
+
+  async performForkSession(id, { messageId = null, messageIndex = null, title = null } = {}) {
     const parent = await this.getSession(id);
     const messages = Array.isArray(parent.messages) ? parent.messages : [];
     if (!messages.length) throw new HttpError(400, '这个对话还没有消息，无法分叉。');
@@ -972,9 +993,9 @@ export class Store {
     const key = String(session.id).toLowerCase();
     // Pin/lock state belongs to session-meta.json, not a live run's stale snapshot.
     const { pinned, pinnedAt, locked, lockedAt, ...record } = session;
+    if (this.deletingSessions.has(key) || this.deletedSessions.has(key)) return Promise.reject(new HttpError(409, '此会话正在删除或已经删除，未重新保存。'));
     const snapshot = JSON.stringify(record, null, 2);
     const previous = this.sessionQueues.get(key) ?? Promise.resolve();
-    if (this.deletingSessions.has(key) || this.deletedSessions.has(key)) return Promise.reject(new HttpError(409, '此会话正在删除或已经删除，未重新保存。'));
     const operation = previous.catch(() => {}).then(() => atomicWrite(filename, snapshot));
     this.sessionQueues.set(key, operation);
     operation.finally(() => { if (this.sessionQueues.get(key) === operation) this.sessionQueues.delete(key); }).catch(() => {});
@@ -986,7 +1007,7 @@ export class Store {
     // 1.3.3: one damaged or incomplete file used to fail the whole list, so the sidebar showed no
     // conversation at all. Each file now stands alone; a damaged one is listed as damaged so the
     // user can still see and delete it.
-    const sessions = await Promise.all(names.filter(name => name.endsWith('.json') && UUID.test(name.slice(0, -5))).map(async name => {
+    const sessions = await mapLimit(names.filter(name => name.endsWith('.json') && UUID.test(name.slice(0, -5))), 8, async name => {
       const file = path.join(this.sessionDir, name);
       const id = name.slice(0, -5).toLowerCase();
       const meta = this.getSessionMeta(id);
@@ -1017,7 +1038,7 @@ export class Store {
         locked,
         lockedAt: meta.lockedAt,
       };
-    }));
+    });
     return this.sortSessionSummaries(sessions);
   }
 
@@ -1028,7 +1049,12 @@ export class Store {
   }
 
   async readCleanup(id) {
-    const record = await readJson(this.cleanupFile(id), null);
+    let record;
+    try { record = await readJson(this.cleanupFile(id), null); }
+    catch (error) {
+      if (error instanceof SyntaxError) throw new HttpError(422, '删除清理记录损坏；为保护其他文件，未继续删除。');
+      throw error;
+    }
     if (record === null) return null;
     if (!isObject(record) || record.version !== 1 || record.id !== id.toLowerCase()
       || !Array.isArray(record.workspaces) || record.workspaces.some(dir => !isSafeSessionWorkspaceDir(dir, id))
@@ -1043,12 +1069,11 @@ export class Store {
     try { names = await fs.readdir(path.join(this.dataDir, 'session-cleanup')); }
     catch (error) { if (error.code === 'ENOENT') return []; throw error; }
     const ids = [];
-    for (const name of names) {
-      if (!name.endsWith('.json') || !UUID.test(name.slice(0, -5))) continue;
+    await mapLimit(names.filter(name => name.endsWith('.json') && UUID.test(name.slice(0, -5))), 8, async name => {
       const id = name.slice(0, -5).toLowerCase();
       try { if (!(await this.readCleanup(id))?.complete) ids.push(id); }
       catch { ids.push(id); } // retry reports the damaged receipt instead of hiding it
-    }
+    });
     return ids;
   }
 
@@ -1057,23 +1082,35 @@ export class Store {
    * cleanup, never thrown as if the conversation were still present. Save the
    * cleanup recipe BEFORE that commit, so missing JSON/restarts remain retryable.
    */
-  deleteSession(id, { force = false, removeFileChanges = null } = {}) {
+  deleteSession(id, options = {}) {
+    if (!options.batch && !options.internal) return this.maintain(() => this.deleteSession(id, { ...options, internal: true }));
+    const { force = false, removeFileChanges = null, progress: suppliedProgress = null, onProgress = null, batch = null, requireUnpinned = false } = options;
+    let progress = suppliedProgress;
     this.sessionFile(id);
     const key = id.toLowerCase();
     if (this.deletionQueues.has(key)) return this.deletionQueues.get(key);
     this.deletingSessions.add(key);
-    const operation = this.performSessionDeletion(key, { force, removeFileChanges });
+    progress ??= batch?.progress ?? new DeletionProgress(onProgress, 1);
+    const prepared = this.performSessionDeletion(key, { force, removeFileChanges, progress, batch, requireUnpinned }).then(result => {
+      if (!batch) { progress.finishSession(); progress.finish(); }
+      return result;
+    });
+    // Batch workers wait only for preparation; external barriers wait for the final
+    // journal. Waiting for completion inside the preparation loop would deadlock.
+    const operation = batch ? prepared.then(result => batch.done.then(() => result)) : prepared;
     this.deletionQueues.set(key, operation);
     operation.finally(() => {
       this.deletingSessions.delete(key);
       if (this.deletionQueues.get(key) === operation) this.deletionQueues.delete(key);
     }).catch(() => {});
-    return operation;
+    return batch ? prepared : operation;
   }
 
-  async performSessionDeletion(key, { force, removeFileChanges }) {
+  async performSessionDeletion(key, { force, removeFileChanges, progress, batch, requireUnpinned }) {
+    progress.phase('records', key);
     await this.metaQueue;
     if (!force && this.isSessionLocked(key)) throw new HttpError(423, '此会话已锁定，请先解锁后再删除。');
+    if (requireUnpinned && this.getSessionMeta(key).pinned) throw new HttpError(412, '此会话已置顶，按保留置顶选项跳过删除。');
     await (this.sessionQueues.get(key) ?? Promise.resolve()).catch(() => {});
     const file = this.sessionFile(key);
     let session = null;
@@ -1113,107 +1150,192 @@ export class Store {
     };
     if (!missing) {
       const unlinked = await attempt('session-record', file, async () => {
-        try { await fs.unlink(file); }
+        try { await fs.unlink(file); progress.add('removedFiles'); }
         catch (error) { if (error.code !== 'ENOENT') throw error; }
       });
       if (!unlinked) return { deleted: false, recordDeleted: false, id: key, dataRemoved: false, cleanupComplete: false, partial: false, retriedCleanup, failures, cleanupFailures: [], retryable: true };
     }
     this.deletedSessions.add(key);
     // No unhandled post-commit filesystem/metadata error may turn this into HTTP 500.
+    progress.phase('archives', key);
     for (const directory of [this.sessionDir, this.deletedDir]) {
       await attempt('archive', directory, async () => {
         let names;
-        try { names = await fs.readdir(directory); }
+        try { names = batch?.archiveNames.get(directory) ?? await fs.readdir(directory); }
         catch (error) { if (error.code === 'ENOENT') return; throw error; }
         for (const name of names) {
           const lower = name.toLowerCase();
           if (lower === `${key}.json` || lower.startsWith(`${key}.json.corrupt-`) || lower.startsWith(`${key}.corrupt-`)) {
-            await attempt('archive', path.join(directory, name), () => fs.rm(path.join(directory, name), { force: true }));
+            await attempt('archive', path.join(directory, name), () => removeFile(path.join(directory, name), progress));
           }
         }
       });
     }
+    progress.phase('workspaces', key);
     for (const directory of receipt.workspaces) {
       await attempt('workspace', directory, async () => {
-        await fs.rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+        await removeTree(directory, progress);
         try { await fs.lstat(directory); }
         catch (error) { if (error.code === 'ENOENT') return; throw error; }
         throw new Error('删除后工作目录仍然存在。');
       });
     }
     if (receipt.unreadableArtifacts) failures.push({ stage: 'artifact-discovery', path: file, code: 'UNREADABLE_RECORD', message: '原会话内容损坏，无法确认其关联图片；未盲目删除其他会话的图片。' });
-    if (receipt.artifacts.length) {
+    if (!batch && receipt.artifacts.length) {
+      progress.phase('references', key);
       await attempt('artifact-references', this.sessionDir, async () => {
-        // An unreadable remaining record is NOT evidence that a picture is unshared.
-        const shared = new Set();
-        const names = await fs.readdir(this.sessionDir);
-        for (const name of names) {
-          if (!name.endsWith('.json') || !UUID.test(name.slice(0, -5)) || name.slice(0, -5).toLowerCase() === key) continue;
-          let raw;
-          try { raw = (await fs.readFile(path.join(this.sessionDir, name), 'utf8')).toLowerCase(); }
-          catch (error) { if (error.code === 'ENOENT') continue; throw error; }
-          for (const artifact of receipt.artifacts) if (raw.includes(artifact.toLowerCase())) shared.add(artifact);
-        }
-        for (const artifact of receipt.artifacts) if (!shared.has(artifact)) {
-          await attempt('artifact', path.join(this.artifactDir, artifact), () => fs.rm(path.join(this.artifactDir, artifact), { force: true }));
-        }
+        const shared = await this.findSharedArtifacts(new Set(receipt.artifacts), progress);
+        progress.phase('artifacts', key);
+        await mapLimit(receipt.artifacts.filter(artifact => !shared.has(artifact)), 8, artifact =>
+          attempt('artifact', path.join(this.artifactDir, artifact), () => removeFile(path.join(this.artifactDir, artifact), progress)));
       });
     }
+    progress.phase('file-changes', key);
     await attempt('file-changes', path.join(this.dataDir, 'file-changes', key), async () => {
-      if (removeFileChanges) await removeFileChanges(key);
-      else await fs.rm(path.join(this.dataDir, 'file-changes', key), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      if (removeFileChanges) await removeFileChanges(key, { progress });
+      else await removeTree(path.join(this.dataDir, 'file-changes', key), progress);
     });
-    await attempt('state', this.stateFile, () => this.forgetDeletedSession(key));
-    await attempt('metadata', this.sessionMetaFile, () => this.writeSessionMeta(meta => {
-      const next = { ...meta }; delete next[key]; return { next };
-    }));
-    const dataRemoved = failures.every(item => !['archive', 'workspace', 'artifact-discovery', 'artifact-references', 'artifact', 'file-changes'].includes(item.stage));
+    const result = { deleted: true, recordDeleted: true, id: key, alreadyDeleted: missing, retriedCleanup, failures, cleanupFailures: failures };
+    const job = { key, receipt, failures, attempt, result };
+    if (batch) batch.jobs.push(job);
+    else {
+      progress.phase('metadata', key);
+      await attempt('state', this.stateFile, () => this.forgetDeletedSession(key));
+      await attempt('metadata', this.sessionMetaFile, () => this.writeSessionMeta(meta => {
+        const next = { ...meta }; delete next[key]; return { next };
+      }));
+      await this.finishDeletion(job);
+    }
+    return result;
+  }
+
+  /** Stream remaining records once. Memory and CPU do not grow with the size of a conversation. */
+  async findSharedArtifacts(wanted, progress) {
+    const shared = new Set();
+    const names = (await fs.readdir(this.sessionDir)).filter(name => name.endsWith('.json') && UUID.test(name.slice(0, -5)));
+    await mapLimit(names, 4, async name => {
+      if (shared.size === wanted.size) return;
+      let handle;
+      try { handle = await fs.open(path.join(this.sessionDir, name), 'r'); }
+      catch (error) { if (error.code === 'ENOENT') return; throw error; }
+      try {
+        const buffer = Buffer.allocUnsafe(64 * 1024);
+        let tail = '';
+        while (true) {
+          const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+          if (!bytesRead) break;
+          const text = tail + buffer.toString('utf8', 0, bytesRead).toLowerCase();
+          for (const match of text.matchAll(/[a-f0-9]{36}\.(?:png|jpg|webp|gif)/g)) if (wanted.has(match[0])) shared.add(match[0]);
+          tail = text.slice(-64);
+          if (shared.size === wanted.size) break;
+        }
+        progress.add('scannedSessions');
+      } finally { await handle.close(); }
+    });
+    return shared;
+  }
+
+  async finishDeletion({ key, receipt, failures, attempt, result }) {
     const updated = { ...receipt, recordDeleted: true, complete: failures.length === 0, updatedAt: new Date().toISOString(), failures };
     await attempt('cleanup-journal', this.cleanupFile(key), () => atomicWrite(this.cleanupFile(key), JSON.stringify(updated, null, 2)));
-    return {
-      deleted: true, recordDeleted: true, id: key, alreadyDeleted: missing, retriedCleanup,
-      dataRemoved, cleanupComplete: failures.length === 0, partial: failures.length > 0,
-      failures, cleanupFailures: failures, retryable: failures.length > 0,
-    };
+    Object.assign(result, {
+      dataRemoved: failures.every(item => !['archive', 'workspace', 'artifact-discovery', 'artifact-references', 'artifact', 'file-changes'].includes(item.stage)),
+      cleanupComplete: failures.length === 0, partial: failures.length > 0, retryable: failures.length > 0,
+    });
   }
 
   /** Check the current pointer INSIDE its queue; do not clear a newly activated session. */
   forgetDeletedSession(key) {
     const operation = this.stateQueue.then(async () => {
-      if (this.lastSessionId !== key) return;
+      if (key instanceof Set ? !key.has(this.lastSessionId) : this.lastSessionId !== key) return;
       await atomicWrite(this.stateFile, '{}'); this.state = {};
     });
     this.stateQueue = operation.catch(() => {});
     return operation;
   }
 
-  async deleteAllSessions({ includePinned = true, excludeIds = [], removeFileChanges = null } = {}) {
+  deleteAllSessions(options = {}) {
+    return this.maintain(() => this.performBulkDeletion(options));
+  }
+
+  async performBulkDeletion({ includePinned = true, excludeIds = [], removeFileChanges = null, summaries = null, onProgress = null, progress = null } = {}) {
+    progress ??= new DeletionProgress(onProgress);
     const exclude = new Set((excludeIds ?? []).map(x => String(x).toLowerCase()));
-    const all = await this.listSessions();
+    const all = summaries ?? await this.listSessions();
     const candidates = new Map(all.map(item => [item.id, item]));
-    // A second bulk delete also retries records already removed from the sidebar.
     for (const id of await this.pendingCleanupIds()) if (!candidates.has(id)) candidates.set(id, { id, ...this.getSessionMeta(id) });
-    const deletedIds = [], retriedIds = [], cleanedIds = [], cleanupPendingIds = [];
-    const skippedLockedIds = [], skippedPinnedIds = [], failures = [], cleanupFailures = [], outcomes = [];
-    for (const item of candidates.values()) {
-      if (exclude.has(item.id)) continue;
-      if (item.locked) { skippedLockedIds.push(item.id); continue; }
-      if (!includePinned && item.pinned) { skippedPinnedIds.push(item.id); continue; }
+    const skippedLockedIds = [], skippedPinnedIds = [], failures = [];
+    const selected = [...candidates.values()].filter(item => {
+      if (exclude.has(item.id)) return false;
+      if (item.locked) { skippedLockedIds.push(item.id); return false; }
+      if (!includePinned && item.pinned) { skippedPinnedIds.push(item.id); return false; }
+      return true;
+    });
+    progress.total(selected.length);
+    // Enumerate archive directories once, not twice per victim.
+    let finishBatch, failBatch;
+    const done = new Promise((resolve, reject) => { finishBatch = resolve; failBatch = reject; });
+    done.catch(() => {});
+    const batch = { progress, jobs: [], archiveNames: new Map(), done };
+    try {
+    for (const directory of [this.sessionDir, this.deletedDir]) {
+      try { batch.archiveNames.set(directory, await fs.readdir(directory)); }
+      catch {} // each session reports the filesystem failure through its attempt()
+    }
+    const outcomes = (await mapLimit(selected, 4, async item => {
       try {
-        const result = await this.deleteSession(item.id, { removeFileChanges });
-        outcomes.push(result);
-        if (result.recordDeleted) {
-          deletedIds.push(item.id);
-          if (result.retriedCleanup) retriedIds.push(item.id);
-          if (result.cleanupComplete) cleanedIds.push(item.id);
-          else { cleanupPendingIds.push(item.id); cleanupFailures.push(...result.cleanupFailures.map(failure => ({ id: item.id, ...failure }))); }
-        } else failures.push({ id: item.id, message: result.failures[0]?.message ?? '会话记录删除失败。', failures: result.failures });
+        const result = await this.deleteSession(item.id, { removeFileChanges, progress, batch, requireUnpinned: !includePinned });
+        if (!result.recordDeleted) failures.push({ id: item.id, message: result.failures[0]?.message ?? '会话记录删除失败。', failures: result.failures });
+        return result;
       } catch (error) {
         if (error?.status === 423) skippedLockedIds.push(item.id);
+        else if (error?.status === 412) skippedPinnedIds.push(item.id);
         else failures.push({ id: item.id, message: safeError(error) });
+        return null;
+      }
+    })).filter(Boolean);
+    // All primary commits have finished. Preserve references from ANY remaining record,
+    // including locked/excluded sessions and records whose primary unlink failed.
+    const artifacts = new Set(batch.jobs.flatMap(job => job.receipt.artifacts));
+    if (artifacts.size) {
+      progress.phase('references');
+      let shared;
+      try { shared = await this.findSharedArtifacts(artifacts, progress); }
+      catch (error) {
+        for (const job of batch.jobs) if (job.receipt.artifacts.length) await job.attempt('artifact-references', this.sessionDir, () => { throw error; });
+      }
+      if (shared) {
+        progress.phase('artifacts');
+        await mapLimit([...artifacts].filter(name => !shared.has(name)), 8, async name => {
+          try { await removeFile(path.join(this.artifactDir, name), progress); }
+          catch (error) {
+            for (const job of batch.jobs) if (job.receipt.artifacts.includes(name)) await job.attempt('artifact', path.join(this.artifactDir, name), () => { throw error; });
+          }
+        });
       }
     }
-    // No blind purge of archives: locked/excluded sessions and cleanup receipts survive.
+    progress.phase('metadata');
+    const committed = new Set(batch.jobs.map(job => job.key));
+    for (const [stage, target, action] of [
+      ['state', this.stateFile, () => this.forgetDeletedSession(committed)],
+      ['metadata', this.sessionMetaFile, () => this.writeSessionMeta(meta => {
+        const next = { ...meta }; for (const key of committed) delete next[key]; return { next };
+      })],
+    ]) {
+      if (!committed.size) continue;
+      try { await action(); }
+      catch (error) { for (const job of batch.jobs) await job.attempt(stage, target, () => { throw error; }); }
+    }
+    await mapLimit(batch.jobs, 4, async job => { await this.finishDeletion(job); progress.finishSession(); });
+    // Failed/skipped-after-selection targets count as processed, never as deleted.
+    for (let n = batch.jobs.length; n < selected.length; n++) progress.finishSession();
+    progress.finish();
+    finishBatch();
+    const deletedIds = outcomes.filter(item => item.recordDeleted).map(item => item.id);
+    const retriedIds = outcomes.filter(item => item.recordDeleted && item.retriedCleanup).map(item => item.id);
+    const cleanedIds = outcomes.filter(item => item.recordDeleted && item.cleanupComplete).map(item => item.id);
+    const cleanupPendingIds = outcomes.filter(item => item.recordDeleted && !item.cleanupComplete).map(item => item.id);
+    const cleanupFailures = outcomes.filter(item => item.recordDeleted).flatMap(item => item.cleanupFailures.map(failure => ({ id: item.id, ...failure })));
     return {
       deleted: true, deletedIds, retriedIds, cleanedIds, cleanupPendingIds, outcomes,
       skippedLockedIds, skippedPinnedIds, failures, cleanupFailures,
@@ -1225,6 +1347,7 @@ export class Store {
       partial: cleanupPendingIds.length > 0 || (deletedIds.length > 0 && failures.length > 0),
       skippedLockedCount: skippedLockedIds.length,
     };
+    } catch (error) { failBatch(error); throw error; }
   }
 
   async searchSessions(query, { caseSensitive = false, liveSessions = new Map(), limit = 100 } = {}) {
@@ -1312,6 +1435,8 @@ export class Store {
   }
 
   async flush() {
+    await this.maintenanceQueue;
+    await Promise.allSettled([...this.deletionQueues.values()]);
     await this.settingsQueue;
     await this.stateQueue;
     await this.metaQueue;

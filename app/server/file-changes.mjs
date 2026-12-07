@@ -13,6 +13,7 @@ import { createReadStream, createWriteStream, promises as fs } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import path from 'node:path';
+import { removeTree } from './deletion.mjs';
 import { atomicWrite, HttpError, samePath } from './util.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -179,6 +180,10 @@ export class FileChangeStore {
   constructor({ dataDir }) {
     this.root = path.join(path.resolve(dataDir), 'file-changes');
     this.queues = new Map();
+    // Tombstones last for this store's lifetime, even when cleanup fails and is retried.
+    this.tombstones = new Set();
+    // Capture and direct save IO starts outside the index queue; deletion must drain it too.
+    this.inFlight = new Map();
   }
 
   sessionDir(sessionId) {
@@ -186,15 +191,50 @@ export class FileChangeStore {
     return path.join(this.root, sessionId.toLowerCase());
   }
 
-  /** All index changes of one session run one after another. */
-  enqueue(sessionId, task) {
+  isDeleted(sessionId) {
+    return this.tombstones.has(String(sessionId).toLowerCase());
+  }
+
+  assertActive(sessionId) {
+    if (this.isDeleted(sessionId)) throw new HttpError(410, '会话已删除，不能再保存文件改动快照。');
+  }
+
+  #track(sessionId, operation) {
+    const key = String(sessionId).toLowerCase();
+    const pending = this.inFlight.get(key) ?? new Set();
+    pending.add(operation);
+    this.inFlight.set(key, pending);
+    const cleanup = () => {
+      pending.delete(operation);
+      if (!pending.size && this.inFlight.get(key) === pending) this.inFlight.delete(key);
+    };
+    // Observe failures without hiding them from the caller or creating a rejected finally tail.
+    operation.then(cleanup, cleanup).catch(() => {});
+    return operation;
+  }
+
+  #queue(sessionId, task) {
     const key = String(sessionId).toLowerCase();
     const previous = this.queues.get(key) ?? Promise.resolve();
     const next = previous.catch(() => {}).then(task);
     const tail = next.catch(() => {});
     this.queues.set(key, tail);
-    tail.then(() => { if (this.queues.get(key) === tail) this.queues.delete(key); });
+    tail.then(() => { if (this.queues.get(key) === tail) this.queues.delete(key); }).catch(() => {});
     return next;
+  }
+
+  /** All index changes of one session run one after another; deletion has a private drain lane. */
+  enqueue(sessionId, task) {
+    try { this.assertActive(sessionId); }
+    catch (error) {
+      const rejected = Promise.reject(error);
+      rejected.catch(() => {});
+      return rejected;
+    }
+    return this.#queue(sessionId, () => {
+      this.assertActive(sessionId); // A business task may have been queued before deletion began.
+      return task();
+    });
   }
 
   async load(sessionId) {
@@ -208,8 +248,12 @@ export class FileChangeStore {
     return { version: INDEX_VERSION, sequence: 0, turns: [] };
   }
 
-  async save(sessionId, index) {
-    await atomicWrite(path.join(this.sessionDir(sessionId), 'index.json'), JSON.stringify(index));
+  save(sessionId, index) {
+    return this.#track(sessionId, (async () => {
+      this.assertActive(sessionId);
+      await atomicWrite(path.join(this.sessionDir(sessionId), 'index.json'), JSON.stringify(index));
+      this.assertActive(sessionId);
+    })());
   }
 
   blobPath(sessionId, sha) {
@@ -218,12 +262,24 @@ export class FileChangeStore {
   }
 
   /** Snapshot the file as it is now: null when it does not exist. */
-  async capture(sessionId, absolute) {
+  capture(sessionId, absolute) {
+    return this.#track(sessionId, (async () => {
+      this.assertActive(sessionId);
+      const snapshot = await this.#capture(sessionId, absolute);
+      // Include all snapshot IO and its finally cleanup before exposing a recordable result.
+      this.assertActive(sessionId);
+      return snapshot;
+    })());
+  }
+
+  async #capture(sessionId, absolute) {
     const stat = await lstatOrNull(absolute);
+    this.assertActive(sessionId);
     if (!stat) return null;
     if (!stat.isFile()) return { unavailable: true, reason: '原内容不是普通文件，无法保存快照。' };
     const blobs = path.join(this.sessionDir(sessionId), 'blobs');
     await fs.mkdir(blobs, { recursive: true, mode: 0o700 });
+    this.assertActive(sessionId);
     if (stat.size > MAX_SNAPSHOT_BYTES) {
       const info = await hashFile(absolute);
       return { ...info, stored: false };
@@ -231,6 +287,7 @@ export class FileChangeStore {
     const temporary = path.join(blobs, `.${randomBytes(8).toString('hex')}.tmp`);
     try {
       const info = await hashFile(absolute, { copyTo: temporary });
+      this.assertActive(sessionId);
       const target = this.blobPath(sessionId, info.sha);
       if (await lstatOrNull(target)) await fs.unlink(temporary);
       else await fs.rename(temporary, target);
@@ -264,12 +321,17 @@ export class FileChangeStore {
     return {
       async before(absolute, { tool, relative } = {}) {
         try {
+          store.assertActive(sessionId);
           const index = await store.load(sessionId);
+          store.assertActive(sessionId);
           const turn = index.turns.find(item => item.turnId === turnId);
           const key = fileKey(absolute);
           if (turn?.files.some(file => file.key === key)) return { absolute, key, tool, relative, known: true };
-          return { absolute, key, tool, relative, known: false, before: await store.capture(sessionId, absolute) };
+          const before = await store.capture(sessionId, absolute);
+          store.assertActive(sessionId);
+          return { absolute, key, tool, relative, known: false, before };
         } catch (error) {
+          if (store.isDeleted(sessionId)) return null;
           return { absolute, key: fileKey(absolute), tool, relative, known: false, before: { unavailable: true, reason: `保存原内容失败：${String(error?.message ?? error).slice(0, 160)}` } };
         }
       },
@@ -279,6 +341,7 @@ export class FileChangeStore {
           const after = await store.capture(sessionId, token.absolute);
           if (!after || after.unavailable) return;
           await store.enqueue(sessionId, async () => {
+            store.assertActive(sessionId);
             const index = await store.load(sessionId);
             let turn = index.turns.find(item => item.turnId === turnId);
             if (!turn) {
@@ -299,8 +362,10 @@ export class FileChangeStore {
             entry.state = 'applied'; delete entry.revertedAt;
             Object.assign(entry, await store.lineStat(sessionId, entry).catch(() => ({ added: 0, removed: 0, text: false })));
             await store.prune(sessionId, index);
+            store.assertActive(sessionId);
             await store.save(sessionId, index);
           });
+          store.assertActive(sessionId);
           await onChange?.();
         } catch { /* A failed record must never fail the write that already happened. */ }
       },
@@ -381,11 +446,26 @@ export class FileChangeStore {
     return { ...base, diffable: true, ...unifiedDiff(before, after) };
   }
 
-  /** Check that a recorded path is still a plain path we may write to. */
+  /**
+   * Check every existing ancestor, walking past missing parents instead of failing open.
+   * These path checks do not make Node's subsequent atomicWrite handle-relative: a replacement
+   * between validation and its filesystem calls is still a TOCTOU boundary.
+   */
   async safeTarget(entry) {
-    const parent = path.dirname(entry.path);
-    const real = await fs.realpath(parent).catch(() => null);
-    if (real && !samePath(real, parent)) throw new HttpError(409, '文件所在文件夹已被替换为链接，为安全起见不处理。');
+    for (let parent = path.dirname(path.resolve(entry.path)); ; parent = path.dirname(parent)) {
+      let stat;
+      try { stat = await fs.lstat(parent); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+      if (stat) {
+        if (stat.isSymbolicLink() || !stat.isDirectory()) throw new HttpError(409, '文件所在文件夹已被替换为链接或不是文件夹，为安全起见不处理。');
+        const real = await fs.realpath(parent);
+        if (!samePath(real, parent)) throw new HttpError(409, '文件所在文件夹已被替换为链接，为安全起见不处理。');
+      }
+      if (path.dirname(parent) === parent) {
+        if (!stat) throw new HttpError(409, '无法确认文件所在文件夹，为安全起见不处理。');
+        break;
+      }
+    }
     const stat = await lstatOrNull(entry.path);
     if (stat?.isSymbolicLink()) throw new HttpError(409, '目标已变成符号链接，为安全起见不处理。');
     if (stat && !stat.isFile()) throw new HttpError(409, '目标已不是普通文件。');
@@ -450,11 +530,20 @@ export class FileChangeStore {
     });
   }
 
-  async removeSession(sessionId) {
-    const dir = this.sessionDir(sessionId);
-    await this.enqueue(sessionId, async () => {
-      await fs.rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-      if (await lstatOrNull(dir)) throw new Error('删除后文件改动快照目录仍然存在。');
-    });
+  removeSession(sessionId, { progress = null } = {}) {
+    const removal = (async () => {
+      const dir = this.sessionDir(sessionId);
+      const key = String(sessionId).toLowerCase();
+      // Set synchronously, before joining the queue or awaiting any filesystem operation.
+      this.tombstones.add(key);
+      await this.#queue(sessionId, async () => {
+        // The older queue has settled; no new business IO may start under this tombstone.
+        await Promise.allSettled([...(this.inFlight.get(key) ?? [])]);
+        await removeTree(dir, progress);
+        if (await lstatOrNull(dir)) throw new Error('删除后文件改动快照目录仍然存在。');
+      });
+    })();
+    removal.catch(() => {});
+    return removal;
   }
 }

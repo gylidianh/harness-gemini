@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { DeletionProgress } from './deletion.mjs';
 import { Store, isMaskedApiKey, maskApiKey, normalizeBaseUrl, publicSettings, resolveConnectionSettings } from './store.mjs';
 import { normalizeHeaders, normalizeProxyMode, normalizeProxyUrl } from './provider-extra.mjs'; // 1.4.8
 import { ArtifactStore, contextText, MediaTextFilter } from './media.mjs';
@@ -2602,38 +2603,97 @@ export async function createApp({ dataDir = path.join(PROJECT_ROOT, 'data'), def
     }
     res.json(await store.searchSessions(q, { caseSensitive, liveSessions }));
   });
+  // Disk cleanup survives a progress connection closing. Shutdown waits for these jobs.
+  const pendingDeletions = new Set();
+  const deletionResponse = async (req, res, action, total = 0) => {
+    const streaming = /(?:^|,)\s*text\/event-stream(?:\s*;[^,]*)?(?:,|$)/i.test(req.get('accept') ?? '');
+    let heartbeat;
+    let closed = false;
+    const send = (event, data) => {
+      if (closed || res.destroyed || res.writableEnded) return;
+      // Drop intermediate snapshots under backpressure, not the result. No I/O job waits
+      // on a browser tab; a later snapshot contains all cumulative counters.
+      if (event === 'progress' && res.writableNeedDrain) return;
+      try { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch { closed = true; }
+    };
+    if (streaming) {
+      res.status(200).set({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+      res.flushHeaders();
+      heartbeat = setInterval(() => {
+        if (!closed && !res.destroyed && !res.writableEnded && !res.writableNeedDrain) res.write(': heartbeat\n\n');
+      }, 10_000);
+      heartbeat.unref?.();
+      res.once('close', () => { closed = true; clearInterval(heartbeat); });
+    }
+    const progress = new DeletionProgress(streaming ? data => send('progress', data) : null, total);
+    const operation = Promise.resolve().then(() => action(progress));
+    pendingDeletions.add(operation);
+    try {
+      const result = await operation;
+      if (streaming) send('result', result);
+      else if (!res.destroyed) res.json(result);
+    } catch (error) {
+      if (!streaming) throw error;
+      const status = error instanceof HttpError ? error.status : error.code === 'ENOENT' ? 404 : 500;
+      const message = status === 500 ? '删除清理未完成，请刷新列表核对后重试。' : safeError(error);
+      send('error', { message, status });
+      if (status >= 500) void errorLog.write({ source: 'deletion', route: req.path, status, error, message: safeError(error) });
+    } finally {
+      progress.close();
+      pendingDeletions.delete(operation);
+      clearInterval(heartbeat);
+      if (streaming && !res.destroyed && !res.writableEnded) res.end();
+    }
+  };
   app.post('/api/sessions/bulk-delete', async (req, res) => {
+    if (closing) throw new HttpError(503, '服务正在关闭。');
     const body = isObject(req.body) ? req.body : {};
     const includePinned = body.includePinned !== false;
-    const all = await store.listSessions();
-    const stopPromises = [];
-    for (const item of all) {
-      if (item.locked || (!includePinned && item.pinned)) continue;
-      const run = runs.get(item.id);
-      if (run) {
-        run.cancelSource = 'stop';
-        run.controller.abort();
-        stopPromises.push(Promise.race([
-          run.promise?.catch(() => {}),
-          new Promise(resolve => { const timer = setTimeout(resolve, STOP_ACK_TIMEOUT_MS); timer.unref?.(); }),
-        ]));
+    await deletionResponse(req, res, async progress => {
+      const all = await store.listSessions();
+      const stopPromises = [];
+      progress.phase('stopping');
+      for (const item of all) {
+        if (item.locked || (!includePinned && item.pinned)) continue;
+        const run = runs.get(item.id);
+        if (run) {
+          run.cancelSource = 'stop';
+          run.controller.abort();
+          stopPromises.push(new Promise(resolve => {
+            const timer = setTimeout(resolve, STOP_ACK_TIMEOUT_MS); timer.unref?.();
+            Promise.resolve(run.promise).catch(() => {}).finally(() => { clearTimeout(timer); resolve(); });
+          }));
+        }
       }
-    }
-    if (stopPromises.length) await Promise.allSettled(stopPromises);
-    const busyIds = [...new Set([...runs.keys(), ...startingRuns])];
-    const busySet = new Set(busyIds.map(id => String(id).toLowerCase()));
-    for (const item of all) {
-      const key = String(item.id).toLowerCase();
-      if (item.locked || (!includePinned && item.pinned) || busySet.has(key)) continue;
+      if (stopPromises.length) await Promise.allSettled(stopPromises);
+      const teamStops = [];
       for (const board of teamRegistry.values()) {
-        if (String(board.sessionId ?? '').toLowerCase() === key && board.status === 'running') board.controller?.abort();
+        const summary = all.find(item => item.id === board.sessionId);
+        if (!summary || summary.locked || (!includePinned && summary.pinned) || board.status !== 'running') continue;
+        board.controller?.abort();
+        teamStops.push(new Promise(resolve => {
+          const timer = setTimeout(resolve, STOP_ACK_TIMEOUT_MS); timer.unref?.();
+          Promise.resolve(board.promise).catch(() => {}).finally(() => { clearTimeout(timer); resolve(); });
+        }));
       }
-      latestTeamSnapshots.delete(key);
-    }
-    const outcome = await store.deleteAllSessions({ includePinned, excludeIds: busyIds, removeFileChanges: id => fileChanges.removeSession(id) });
-    outcome.skippedRunningIds = busyIds;
-    outcome.skippedRunningCount = busyIds.length;
-    res.json(outcome);
+      await Promise.allSettled(teamStops);
+      const busyIds = [...new Set([...runs.keys(), ...startingRuns,
+        ...[...teamRegistry.values()].filter(board => board.status === 'running').map(board => board.sessionId)])];
+      const busySet = new Set(busyIds.map(id => String(id).toLowerCase()));
+      for (const item of all) {
+        const key = String(item.id).toLowerCase();
+        if (item.locked || (!includePinned && item.pinned) || busySet.has(key)) continue;
+        for (const board of teamRegistry.values()) {
+          if (String(board.sessionId ?? '').toLowerCase() === key && board.status === 'running') board.controller?.abort();
+        }
+        latestTeamSnapshots.delete(key);
+      }
+      const outcome = await store.deleteAllSessions({ includePinned, excludeIds: busyIds, summaries: all, progress,
+        removeFileChanges: (id, options) => fileChanges.removeSession(id, options) });
+      outcome.skippedRunningIds = busyIds;
+      outcome.skippedRunningCount = busyIds.length;
+      return outcome;
+    });
   });
   app.post('/api/sessions', async (req, res) => {
     const body = req.body ?? {}; requireObject(body);
@@ -2710,15 +2770,25 @@ export async function createApp({ dataDir = path.join(PROJECT_ROOT, 'data'), def
     res.json({ lastSessionId: req.params.id });
   });
   app.delete('/api/sessions/:id', async (req, res) => {
+    if (closing) throw new HttpError(503, '服务正在关闭。');
     if (store.isSessionLocked(req.params.id)) throw new HttpError(423, '此会话已锁定，请先解锁后再删除。');
     if (runs.has(req.params.id) || startingRuns.has(req.params.id)) throw new HttpError(409, '请先停止此会话，再删除。');
     const targetKey = String(req.params.id).toLowerCase();
-    for (const board of teamRegistry.values()) {
-      if (String(board.sessionId ?? '').toLowerCase() === targetKey && board.status === 'running') board.controller?.abort();
-    }
-    latestTeamSnapshots.delete(targetKey);
-    const outcome = await store.deleteSession(req.params.id, { removeFileChanges: id => fileChanges.removeSession(id) });
-    res.json(outcome);
+    await deletionResponse(req, res, async progress => {
+      progress.phase('stopping');
+      for (const board of teamRegistry.values()) {
+        if (String(board.sessionId ?? '').toLowerCase() !== targetKey || board.status !== 'running') continue;
+        board.controller?.abort();
+        await new Promise(resolve => {
+          const timer = setTimeout(resolve, STOP_ACK_TIMEOUT_MS); timer.unref?.();
+          Promise.resolve(board.promise).catch(() => {}).finally(() => { clearTimeout(timer); resolve(); });
+        });
+        if (board.status === 'running') throw new HttpError(409, '后台团队仍在停止，请稍后重试删除。');
+      }
+      latestTeamSnapshots.delete(targetKey);
+      return store.deleteSession(req.params.id, { progress,
+        removeFileChanges: (id, options) => fileChanges.removeSession(id, options) });
+    }, 1);
   });
   /**
    * One attachment is uploaded before the message that uses it. The bytes are validated and
@@ -2742,6 +2812,8 @@ export async function createApp({ dataDir = path.join(PROJECT_ROOT, 'data'), def
     const mode = body.mode ?? 'chat';
     if (!['chat', 'agent', 'image'].includes(mode)) throw new HttpError(400, '模式必须是 chat、agent 或 image。');
     const id = req.params.id;
+    if (pendingDeletions.size) throw new HttpError(409, '正在清理对话，请等清理完成后再发送消息。');
+    store.assertSessionActive(id);
     if (runs.has(id) || startingRuns.has(id)) throw new HttpError(409, '此会话正在处理另一条消息，请先停止或等待完成。');
     // Reserved synchronously: the awaits below would otherwise let a second send pass the check.
     startingRuns.add(id);
@@ -2920,8 +2992,10 @@ export async function createApp({ dataDir = path.join(PROJECT_ROOT, 'data'), def
         for (const operation of pendingFileActions) operation.controller.abort();
         await Promise.allSettled([...runs.values()].map(run => run.promise));
         await Promise.allSettled([...pendingFileActions].map(operation => operation.promise));
+        await Promise.allSettled([...teamRegistry.values()].map(board => board.promise));
         await Promise.allSettled([...teamPersistQueues.values()]);
         await mcpManager.close();
+        await Promise.allSettled([...pendingDeletions]);
         await store.flush();
         await errorLog.flush();
         await usageStats.flush();

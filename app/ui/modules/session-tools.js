@@ -6,6 +6,72 @@
 //        conversation-map.js；Ctrl+F 变成“打开工作区面板并聚焦搜索框”。
 import { branchHost } from './branch-ui.js';
 
+const DELETE_PHASE_LABELS = {
+  preparing: '正在准备清理范围',
+  stopping: '正在停止运行中的任务',
+  records: '正在删除对话记录',
+  archives: '正在清理对话归档',
+  workspaces: '正在清理会话工作目录',
+  references: '正在清理关联引用',
+  artifacts: '正在清理附件与生成文件',
+  'file-changes': '正在清理文件变更记录',
+  metadata: '正在清理会话元数据',
+  complete: '清理阶段完成，正在等待删除结果',
+};
+
+/** An external store confines frequent SSE updates to the small progress subtree, not App/messages. */
+export function createSessionDeleteProgressStore() {
+  let snapshot = null;
+  const listeners = new Set();
+  const publish = (next) => {
+    snapshot = next;
+    for (const listener of listeners) listener();
+  };
+  return {
+    getSnapshot: () => snapshot,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    begin: (phase = 'preparing') => publish({
+      phase,
+      completedSessions: 0,
+      totalSessions: null,
+      removedFiles: 0,
+      removedDirectories: 0,
+      scannedSessions: 0,
+      startedAt: Date.now(),
+      lastChangedAt: Date.now(),
+    }),
+    update: (progress) => {
+      if (!snapshot || !progress || typeof progress !== 'object') return;
+      const changed = ['phase', 'completedSessions', 'totalSessions', 'removedFiles', 'removedDirectories', 'scannedSessions']
+        .some(key => progress[key] !== undefined && progress[key] !== snapshot[key]);
+      publish({ ...snapshot, ...progress, startedAt: snapshot.startedAt,
+        lastChangedAt: changed ? Date.now() : snapshot.lastChangedAt });
+    },
+  };
+}
+
+export function sessionDeleteProgressView(progress, bulk, now = Date.now()) {
+  const count = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+  const total = typeof progress?.totalSessions === 'number' && Number.isFinite(progress.totalSessions)
+    && progress.totalSessions >= 0 ? progress.totalSessions : null;
+  const completed = count(progress?.completedSessions);
+  return {
+    phaseText: DELETE_PHASE_LABELS[progress?.phase] || '正在清理关联数据',
+    completed,
+    total,
+    determinate: Boolean(bulk && total !== null && total > 0),
+    percent: bulk && total > 0 ? Math.min(1, completed / total) * 100 : null,
+    files: count(progress?.removedFiles),
+    directories: count(progress?.removedDirectories),
+    scanned: count(progress?.scannedSessions),
+    elapsedSeconds: Math.max(0, Math.floor((now - (progress?.startedAt ?? now)) / 1000)),
+    stalledSeconds: Math.max(0, Math.floor((now - (progress?.lastChangedAt ?? progress?.startedAt ?? now)) / 1000)),
+  };
+}
+
 export function sortSessions(list) {
   if (!Array.isArray(list)) return [];
   return [...list].sort((a, b) => {
@@ -1131,20 +1197,109 @@ export function createSessionToolsUI(React, api) {
     );
   }
 
+  function SessionDeleteProgress({ store, bulk }) {
+    const progress = React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+    const [now, setNow] = React.useState(Date.now);
+    React.useEffect(() => {
+      const timer = setInterval(() => setNow(Date.now()), 1000);
+      return () => clearInterval(timer);
+    }, []);
+    const view = sessionDeleteProgressView(progress, bulk, now);
+    const sessionsText = bulk
+      ? `已完成 ${view.completed} / ${view.total === null ? '待确认' : view.total} 个对话`
+      : `已完成 ${view.completed} 个对话`;
+    const countsText = `已清理 ${view.files.toLocaleString('zh-CN')} 个文件、${view.directories.toLocaleString('zh-CN')} 个目录`;
+    const stalled = view.stalledSeconds >= 30;
+    return h('div', { className: `hg-delete-progress${stalled ? ' is-waiting' : ''}` },
+      h('div', { className: 'hg-delete-progress-phase', role: 'status', 'aria-live': 'polite' }, stalled ? '等待后端响应，暂未收到新清理进度' : view.phaseText),
+      h('div', {
+        className: `hg-delete-progress-track${view.determinate ? '' : ' is-indeterminate'}`,
+        role: 'progressbar',
+        'aria-label': view.determinate ? '对话清理进度（按已完成对话数）' : '清理进度（总工作量未知）',
+        'aria-valuemin': 0,
+        'aria-valuemax': view.determinate ? view.total : undefined,
+        'aria-valuenow': view.determinate ? Math.min(view.completed, view.total) : undefined,
+        'aria-valuetext': `${view.phaseText}；${sessionsText}；${countsText}`,
+      }, h('span', {
+        className: 'hg-delete-progress-fill',
+        style: view.determinate ? { width: `${view.percent}%` } : undefined,
+      })),
+      h('div', { className: 'hg-delete-progress-counts' },
+        h('span', null, sessionsText),
+        view.scanned > 0 && h('span', null, `已扫描 ${view.scanned} 个会话`),
+        h('span', null, countsText),
+        h('span', null, `耗时 ${view.elapsedSeconds} 秒`)
+      ),
+      stalled && h('p', { className: 'hg-delete-progress-stalled', role: 'status' },
+        `已 ${view.stalledSeconds} 秒没有新的清理进度。仅计时增加不能说明删除仍在进行，当前完成状态尚未确认。`
+      ),
+      h('p', { className: 'hg-delete-progress-note', id: 'delete-progress-note' },
+        '文件和目录总数未知，以上为实际累计清理数量。无需重复点击，删除不可取消；较大的目录可能耗时。进度连接中断不代表删除完成，后台可能仍在处理；请以最终结果为准。'
+      )
+    );
+  }
+
   function SessionDeleteModal({
     target,
     sessions,
     runningMap,
     busy,
+    progressStore,
+    error,
     onCancel,
     onConfirmSingle,
     onConfirmBulk,
   }) {
     const [keepPinned, setKeepPinned] = React.useState(false);
+    const dialogRef = React.useRef(null);
+    const busyRef = React.useRef(busy);
+    const cancelRef = React.useRef(onCancel);
+    busyRef.current = busy;
+    cancelRef.current = onCancel;
+
+    React.useEffect(() => {
+      if (!target) return;
+      const previousFocus = document.activeElement;
+      dialogRef.current?.focus();
+      const onKeyDown = (event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!busyRef.current) cancelRef.current?.();
+        } else if (event.key === 'Tab') {
+          const dialog = dialogRef.current;
+          const focusable = [...(dialog?.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex="0"]') || [])];
+          const first = focusable[0];
+          const last = focusable[focusable.length - 1];
+          if (!first) {
+            event.preventDefault();
+            dialog?.focus();
+          } else if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog || !dialog?.contains(document.activeElement))) {
+            event.preventDefault();
+            last.focus();
+          } else if (!event.shiftKey && (document.activeElement === last || !dialog?.contains(document.activeElement))) {
+            event.preventDefault();
+            first.focus();
+          }
+        } else if (busyRef.current && (event.ctrlKey || event.metaKey) && ['k', 'f', ','].includes(event.key.toLowerCase())) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      };
+      window.addEventListener('keydown', onKeyDown, true);
+      return () => {
+        window.removeEventListener('keydown', onKeyDown, true);
+        if (previousFocus?.isConnected) previousFocus.focus?.();
+      };
+    }, [target]);
 
     React.useEffect(() => {
       setKeepPinned(false);
     }, [target]);
+
+    React.useEffect(() => {
+      if (busy) dialogRef.current?.focus();
+    }, [busy]);
 
     if (!target) return null;
 
@@ -1157,16 +1312,20 @@ export function createSessionToolsUI(React, api) {
 
       return h('div', {
         className: 'modal-backdrop confirm-backdrop',
-        onMouseDown: e => { if (e.target === e.currentTarget && !busy) onCancel?.(); },
+        onMouseDown: e => { if (e.target === e.currentTarget && !busyRef.current) cancelRef.current?.(); },
       },
         h('section', {
-          className: 'confirm-dialog',
+          className: 'confirm-dialog hg-session-delete-dialog',
+          ref: dialogRef,
+          tabIndex: -1,
+          'aria-busy': busy,
+          'aria-describedby': busy ? 'delete-progress-note' : undefined,
           role: 'alertdialog',
           'aria-modal': 'true',
           'aria-labelledby': 'delete-title',
         },
           h('span', { className: 'confirm-icon' }, h(SvgIcon, { name: 'trash', size: 22 })),
-          h('h2', { id: 'delete-title' }, '一键删除对话及数据？'),
+          h('h2', { id: 'delete-title' }, busy ? '正在清理对话及数据' : '一键删除对话及数据？'),
           h('p', null,
             victims.length > 0
               ? `将彻底删除 ${victims.length} 个未锁定对话，连同它们的聊天记录、会话专属工作目录文件、上传附件与生成图片一并清除，不可恢复。`
@@ -1188,21 +1347,23 @@ export function createSessionToolsUI(React, api) {
               h('span', null, `同时保留已置顶的对话（${unlockedPinned.length} 个）`)
             )
           ),
+          error && !busy && h('p', { className: 'hg-delete-error', role: 'alert' }, error),
+          busy && progressStore && h(SessionDeleteProgress, { store: progressStore, bulk: true }),
           h('div', null,
             h('button', {
               type: 'button',
               className: 'button button-quiet',
               disabled: busy,
               onClick: onCancel,
-            }, '取消'),
+            }, error ? '关闭' : '取消'),
             h('button', {
               type: 'button',
               className: 'button button-danger',
-              disabled: busy || victims.length === 0,
+              disabled: busy || (!error && victims.length === 0),
               onClick: () => onConfirmBulk?.({ includePinned: !keepPinned }),
             },
               h(SvgIcon, { name: 'trash', size: 14 }),
-              busy ? '正在清理…' : `确认一键删除 (${victims.length})`
+              busy ? '正在清理…' : error ? '重试清理' : `确认一键删除 (${victims.length})`
             )
           )
         )
@@ -1215,27 +1376,33 @@ export function createSessionToolsUI(React, api) {
 
     return h('div', {
       className: 'modal-backdrop confirm-backdrop',
-      onMouseDown: e => { if (e.target === e.currentTarget && !busy) onCancel?.(); },
+      onMouseDown: e => { if (e.target === e.currentTarget && !busyRef.current) cancelRef.current?.(); },
     },
       h('section', {
-        className: 'confirm-dialog',
+        className: 'confirm-dialog hg-session-delete-dialog',
+        ref: dialogRef,
+        tabIndex: -1,
+        'aria-busy': busy,
+        'aria-describedby': busy ? 'delete-progress-note' : undefined,
         role: 'alertdialog',
         'aria-modal': 'true',
         'aria-labelledby': 'delete-title',
       },
         h('span', { className: 'confirm-icon' }, h(SvgIcon, { name: 'trash', size: 22 })),
-        h('h2', { id: 'delete-title' }, '彻底删除这段对话？'),
+        h('h2', { id: 'delete-title' }, busy ? '正在删除这段对话' : '彻底删除这段对话？'),
         h('p', null,
           `“${title}”及其所有关联数据（聊天记录、本会话工作目录文件、上传附件与生成图片）将被永久删除，不可恢复。`,
           isRunning ? ' 正在进行的任务也会停止。' : ''
         ),
+        error && !busy && h('p', { className: 'hg-delete-error', role: 'alert' }, error),
+        busy && progressStore && h(SessionDeleteProgress, { store: progressStore, bulk: false }),
         h('div', null,
           h('button', {
             type: 'button',
             className: 'button button-quiet',
             disabled: busy,
             onClick: onCancel,
-          }, '保留对话'),
+          }, error ? '关闭' : '保留对话'),
           h('button', {
             type: 'button',
             className: 'button button-danger',
@@ -1243,7 +1410,7 @@ export function createSessionToolsUI(React, api) {
             onClick: () => onConfirmSingle?.(session),
           },
             h(SvgIcon, { name: 'trash', size: 14 }),
-            busy ? '正在删除…' : '确认彻底删除'
+            busy ? '正在删除…' : error ? '重试清理' : '确认彻底删除'
           )
         )
       )

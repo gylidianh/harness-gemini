@@ -66,6 +66,61 @@ export async function requestJson(url, options = {}) {
   return response.status === 204 ? null : response.json();
 }
 
+const DELETE_CONNECTION_ERROR =
+  '删除进度连接已中断，尚未确认完成。后台可能仍在清理，请刷新列表核对后重试未完成项。';
+
+/** Use SSE only when requested; old callers and older JSON-only services remain compatible. */
+export async function requestDelete(url, { onProgress, idleTimeoutMs = 30_000, ...options } = {}) {
+  if (typeof onProgress !== 'function') return requestJson(url, options);
+
+  let response;
+  try {
+    response = await fetch(url, {
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        ...options.headers,
+        Accept: 'text/event-stream',
+      },
+    });
+  } catch (err) {
+    if (err.name === 'AbortError') throw err;
+    throw new ApiError(DELETE_CONNECTION_ERROR, 0);
+  }
+  if (!response.ok) throw await parseApiError(response);
+  if (!response.headers.get('content-type')?.includes('text/event-stream')) {
+    // Compatibility with a service that still returns the original JSON result.
+    return response.status === 204 ? null : response.json();
+  }
+  if (!response.body) throw new ApiError(DELETE_CONNECTION_ERROR, 0);
+
+  let hasResult = false;
+  let result;
+  try {
+    await consumeSseEvents(response, (event, data) => {
+      if (event === 'progress') onProgress(data);
+      else if (event === 'result') {
+        hasResult = true;
+        result = data;
+      } else if (event === 'error') {
+        throw new ApiError(data.message || '删除未完成，请核对列表后重试。', data.status ?? 0);
+      }
+    }, {
+      invalidMessage: '删除进度数据不完整，请刷新列表核对后重试。后台可能仍在清理。',
+      shouldStop: () => hasResult,
+      cancelOnError: true,
+      idleTimeoutMs,
+      idleMessage: '删除进度连接长时间没有收到服务响应，尚未确认完成。后台可能仍在清理，请刷新列表核对后重试未完成项。',
+    });
+  } catch (err) {
+    if (err.name === 'AbortError' || err instanceof ApiError) throw err;
+    throw new ApiError(DELETE_CONNECTION_ERROR, 0);
+  }
+  // Even a "complete" progress event is not a deletion result.
+  if (!hasResult) throw new ApiError(DELETE_CONNECTION_ERROR, 0);
+  return result;
+}
+
 function withSessionQuery(url, { sessionId, ...fetchOptions } = {}) {
   const fullUrl =
     typeof sessionId === 'string' && sessionId
@@ -131,8 +186,9 @@ export const api = {
       method: 'POST',
       body: '{}',
     }),
-  deleteSession: (id) =>
-    requestJson(`/api/sessions/${encodeURIComponent(id)}`, {
+  deleteSession: (id, options = {}) =>
+    requestDelete(`/api/sessions/${encodeURIComponent(id)}`, {
+      ...options,
       method: 'DELETE',
     }),
   updateSessionFlags: (id, flags) =>
@@ -140,8 +196,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(flags),
     }),
-  bulkDeleteSessions: (options) =>
-    requestJson('/api/sessions/bulk-delete', {
+  bulkDeleteSessions: (options, progressOptions = {}) =>
+    requestDelete('/api/sessions/bulk-delete', {
+      ...progressOptions,
       method: 'POST',
       body: JSON.stringify(options || {}),
     }),
@@ -225,9 +282,32 @@ export async function streamTurn(sessionId, payload, { signal, onEvent }) {
     throw new ApiError('服务没有返回可读取的内容，请重试。', 0);
   }
 
+  await consumeSseEvents(response, onEvent);
+}
+
+/** Shared framing/UTF-8 handling. streamTurn keeps its original event and EOF semantics. */
+async function consumeSseEvents(response, onEvent, {
+  invalidMessage = '收到的消息格式不完整。请重新打开会话查看已保存的内容。',
+  shouldStop = () => false,
+  cancelOnError = false,
+  idleTimeoutMs = 0,
+  idleMessage = '流连接长时间没有收到服务响应。',
+} = {}) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  let idleTimer;
+  const readNext = async () => {
+    if (!(idleTimeoutMs > 0)) return reader.read();
+    try {
+      return await Promise.race([
+        reader.read(),
+        new Promise((_, reject) => {
+          idleTimer = setTimeout(() => reject(new ApiError(idleMessage, 0)), idleTimeoutMs);
+        }),
+      ]);
+    } finally { clearTimeout(idleTimer); idleTimer = undefined; }
+  };
 
   const dispatchFrame = (rawBlock) => {
     let eventName = 'message';
@@ -245,7 +325,7 @@ export async function streamTurn(sessionId, payload, { signal, onEvent }) {
     try {
       parsed = JSON.parse(dataLines.join('\n'));
     } catch {
-      throw new ApiError('收到的消息格式不完整。请重新打开会话查看已保存的内容。', 0);
+      throw new ApiError(invalidMessage, 0);
     }
     onEvent(eventName === 'message' && parsed.type ? parsed.type : eventName, parsed);
   };
@@ -256,22 +336,32 @@ export async function streamTurn(sessionId, payload, { signal, onEvent }) {
       const block = buffer.slice(0, boundary.index);
       buffer = buffer.slice(boundary.index + boundary[0].length);
       dispatchFrame(block);
+      if (shouldStop()) return;
     }
   };
 
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readNext();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       drainBuffer();
+      if (shouldStop()) {
+        // A terminal result is authoritative; do not wait for a delayed socket close.
+        reader.cancel().catch(() => {});
+        return;
+      }
     }
     buffer += decoder.decode();
     drainBuffer();
-    if (buffer.trim()) {
+    if (!shouldStop() && buffer.trim()) {
       dispatchFrame(buffer);
     }
+  } catch (err) {
+    if (cancelOnError) reader.cancel().catch(() => {});
+    throw err;
   } finally {
+    clearTimeout(idleTimer);
     reader.releaseLock();
   }
 }

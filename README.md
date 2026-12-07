@@ -5,18 +5,18 @@ Windows 桌面 AI 工作台，在一个窗口中聊天、编程、生图和浏�
 [![版本](https://img.shields.io/github/v/release/gylidianh/harness-gemini)](https://github.com/gylidianh/harness-gemini/releases/latest)
 ![Windows x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078d4)
 
-**[下载 2.0.9 安装包](https://github.com/gylidianh/harness-gemini/releases/download/v2.0.9/Harness-Gemini-2.0.9-win-x64.exe)** · **[浏览源码](app/)** · [版本说明](CHANGELOG.md) · [使用指南](docs/usage.md) · [开发说明](docs/development.md) · [常见问题](docs/faq.md)
+**[下载 2.1.0 安装包](https://github.com/gylidianh/harness-gemini/releases/download/v2.1.0/Harness-Gemini-2.1.0-win-x64.exe)** · **[浏览源码](app/)** · [版本说明](CHANGELOG.md) · [使用指南](docs/usage.md) · [开发说明](docs/development.md) · [常见问题](docs/faq.md)
 
 ![Harness Gemini 1.4.4 主界面](docs/images/home-1.4.4.png)
 
-## 2.0.9 更新
+## 2.1.0 更新
 
-- 联网工具放行整个 `198.18.0.0/15`，兼容该网段的代理 fake-IP；其他地址限制、逐跳复检、DNS 固定和 TLS 证书验证保留。**该放行也覆盖真实使用该保留网段的服务，并非只限 fake-IP。**
-- 浏览器快照区分网页视口与面板实际可见区域，新增 `inPanel` 和 `visibleRect`。
-- 裁剪区外的目标自动联动外层画布滚动；等待布局稳定并在点击前重新核验几何、ref 和命中位置。
-- 从可见交集中选择安全点击点，支持巨大元素、多行链接、同源 iframe 和开放 Shadow DOM；补充悬停及派发阶段遮挡拦截。
+- 优化单个及批量对话清理：有限并发删除文件，批量只做一次共享图片引用检查，避免重复扫描。
+- 增加真实删除进度：显示阶段、已完成对话、累计文件/目录数和耗时；收到最终结果才结束等待。
+- 保留锁定、置顶及共享图片保护；清理失败保留重试日志，防止迟到保存或文件快照重建已删除目录。
+- 长时间没有进度会明确警告；连接静默超时提示核对结果，不把本地计时当作成功。
 
-详见 [2.0.9 发布说明](docs/releases/2.0.9.md)。
+详见 [2.1.0 发布说明](docs/releases/2.1.0.md)。
 
 ## 功能
 
@@ -90,7 +90,7 @@ Windows 桌面 AI 工作台，在一个窗口中聊天、编程、生图和浏�
 
 ## 源码范围
 
-[app/](app/) 包含 2.0.9 的桌面端、服务端、手机页和前端源码；[app/ui/](app/ui/) 可重新生成界面。自建中继见 [relay-server/](relay-server/)。
+[app/](app/) 包含 2.1.0 的桌面端、服务端、手机页和前端源码；[app/ui/](app/ui/) 可重新生成界面。自建中继见 [relay-server/](relay-server/)。
 
 ## 贡献
 
