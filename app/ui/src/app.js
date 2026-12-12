@@ -360,7 +360,9 @@ export function App() {
     async ({ id, action, args }) => {
       const bridge = browserBridgeRef.current;
       const sendReply = (payload) => api.browserResult(id, payload).catch(() => {});
-      revealBrowserPanel();
+      // Only an explicit browser_open request changes the user's right-hand surface.
+      // Navigation, reads and input use Electron's background guest without revealing it.
+      if (action === 'open') revealBrowserPanel();
 
       try {
         if (!bridge) throw new Error('内置浏览器暂时不可用。');
@@ -419,6 +421,8 @@ export function App() {
               text: page.text,
               links: page.links,
               truncated: page.truncated,
+              ...(typeof page.visible === 'boolean' ? { visible: page.visible } : {}),
+              ...(page.hiddenReason ? { hiddenReason: page.hiddenReason } : {}),
             },
           });
         }
@@ -428,6 +432,7 @@ export function App() {
         const navState = args?.url ? await bridge.navigate(args.url) : await bridge.getState();
         if (navState?.error) throw new Error(navState.error);
         if (action === 'open') {
+          // Visibility is display feedback for browser_open, never an automation prerequisite.
           const vis =
             typeof bridge.visibility === 'function'
               ? await bridge.visibility(4000).catch(() => null)
@@ -438,7 +443,8 @@ export function App() {
               url: navState.url,
               title: navState.title,
               loading: navState.loading,
-              ...(vis ? { visible: vis.visible, hiddenReason: vis.hiddenReason } : {}),
+              ...(vis ? { visible: vis.visible, hiddenReason: vis.hiddenReason } :
+                typeof navState.visible === 'boolean' ? { visible: navState.visible, hiddenReason: navState.hiddenReason } : {}),
             },
           });
         }
@@ -452,6 +458,8 @@ export function App() {
             text: page.text,
             links: page.links,
             truncated: page.truncated,
+            ...(typeof page.visible === 'boolean' ? { visible: page.visible } : {}),
+            ...(page.hiddenReason ? { hiddenReason: page.hiddenReason } : {}),
           },
         });
       } catch (err) {

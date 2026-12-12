@@ -142,9 +142,12 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
   // re-applies the last viewport once the window stops moving or resizing.
   let lastContentSize = null;
   let windowSettleTimer;
-  // Where the active view was last laid out. Native input events are positioned in
-  // this view's own DIP space, and a clipped or hidden view accepts none of them.
+  // Display crop and automation geometry are different capabilities. Hidden automation
+  // keeps the SAME guest/document, with a stable full native viewport, not a cloned page.
   let inputArea = null;
+  let automationArea = null;
+  let inputBusy = false;
+  let automationWindow = null;
   let inputOwner = null;
   let viewportRevision = 0;
   const canvasReveals = new Map();
@@ -161,7 +164,7 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
   const alive = () => !disposed && !window.isDestroyed() && !main.isDestroyed();
   // fix3: privateOrigins holds the local-network origins approved for this tab. An approval no longer
   // opens that address to every page of the browser session, only to this tab's own pages.
-  const makeTab = () => ({ id: randomUUID(), page: emptyPage(), listeners: [], closed: false, loadSequence: 0, emulationActive: false, fitZoom: 1, fitTimer: undefined, pageWidth: null, localRoot: null, privateOrigins: new Set(), viewLocal: false, viewRoot: null, committedUrl: '', hostNavigation: null, navigationSequence: 0, viewGeneration: 0, historyEntries: [], historyIndex: -1, historyTravel: null });
+  const makeTab = () => ({ id: randomUUID(), page: emptyPage(), listeners: [], closed: false, loadSequence: 0, emulationActive: false, fitZoom: 1, fitTimer: undefined, pageWidth: null, localRoot: null, privateOrigins: new Set(), viewLocal: false, viewRoot: null, committedUrl: '', hostNavigation: null, navigationSequence: 0, viewGeneration: 0, documentRevision: 0, automationLayout: null, snapshotRevision: null, historyEntries: [], historyIndex: -1, historyTravel: null });
   tabs.push(makeTab());
   let activeTabId = tabs[0].id;
   const findTab = id => typeof id === 'string' && TAB_ID.test(id) ? tabs.find(tab => tab.id === id) : undefined;
@@ -202,7 +205,7 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
       ...(activeTab()?.page ?? emptyPage()), ...history(), ...state,
       desktopZoomFactor: !main.isDestroyed() ? main.getZoomFactor() : state.desktopZoomFactor,
       presentation: { ...state.presentation, viewport: { ...state.presentation.viewport } },
-      activeTabId,
+      activeTabId, visible: Boolean(inputArea), hiddenReason: describeHidden(),
       tabs: tabs.map(({ id, page }) => ({ id, url: page.url, title: page.title, loading: page.loading, error: page.error })),
     };
   }
@@ -215,6 +218,7 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
   function applyViewport() {
     if (!alive()) return;
     inputArea = null;
+    automationArea = null;
     inputOwner = null;
     const tab = activeTab();
     for (const other of tabs) if (other !== tab) hideTab(other);
@@ -237,9 +241,12 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
         width: layout.clip.width, height: layout.clip.height,
       },
     } : null;
-    if (inputArea) inputOwner = { tab, contents, view: tab.view };
-    if (!visible) hideTab(tab);
-    if (layout?.frame.width && layout.frame.height) {
+    if (inputArea) {
+      automationArea = inputArea;
+      inputOwner = { tab, contents, view: tab.view };
+    }
+    // Background layout remains live beneath the main app renderer.
+    if (visible && layout?.frame.width && layout.frame.height) {
       const key = JSON.stringify([layout.emulation, layout.scale, layout.emulation ? 1 : hostZoom]);
       if (!layout.emulation && tab.emulationActive) { contents.disableDeviceEmulation(); tab.emulationActive = false; }
       if (!layout.emulation) tab.viewWidth = layout.clip.width;
@@ -255,7 +262,65 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
       }
       tab.emulationKey = key;
     }
-    if (visible) { tab.clipView?.setVisible(true); tab.view.setVisible(true); hiddenReason = ''; notifyVisibility(); }
+    if (visible) {
+      tab.automationLayout = { width: view.width, height: view.height, emulation: layout.emulation ? { ...layout.emulation } : null, scale: layout.scale, zoom: contents.getZoomFactor() };
+      attachNativeHost(tab, window);
+      tab.clipView?.setVisible(true); tab.view.setVisible(true); hiddenReason = ''; notifyVisibility();
+    } else {
+      applyAutomationViewport(tab, contents);
+    }
+  }
+
+  function ensureAutomationWindow(layout) {
+    if (!BrowserWindow) return window; // Injected boundary tests need no native window.
+    if (!automationWindow || automationWindow.isDestroyed()) {
+      automationWindow = new BrowserWindow({ show: false, focusable: false, frame: false, skipTaskbar: true, useContentSize: true, width: Math.round(layout.width), height: Math.round(layout.height), paintWhenInitiallyHidden: true,
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, devTools: false } });
+    }
+    const bounds = automationWindow.getContentBounds();
+    if (bounds.width !== Math.round(layout.width) || bounds.height !== Math.round(layout.height)) automationWindow.setContentSize(Math.round(layout.width), Math.round(layout.height));
+    return automationWindow;
+  }
+
+  function attachNativeHost(tab, host, index = undefined) {
+    if (tab.nativeHost === host) return;
+    const view = tab.clipView ?? tab.view;
+    try { tab.nativeHost?.contentView.removeChildView(view); } catch { /* An old native host may be destroyed. */ }
+    if (index === undefined) host.contentView.addChildView(view);
+    else host.contentView.addChildView(view, index);
+    tab.nativeHost = host;
+  }
+
+  /** Never use a folded panel's zero-sized DOM bounds as the webpage viewport. */
+  function applyAutomationViewport(tab, contents) {
+    if (!tab.page.url || tab.page.error || !ownUrl(main.getURL()) || main.isLoadingMainFrame()) return;
+    const responsive = state.presentation.mode === 'responsive';
+    const logical = state.presentation.viewport;
+    const cached = tab.automationLayout;
+    const layout = cached ?? (responsive
+      ? { width: logical.width, height: logical.height, emulation: { ...logical }, scale: 1, zoom: 1 }
+      : { width: 1280, height: 900, emulation: null, scale: 1, zoom: 1 });
+    if (!(layout.width > 1 && layout.height > 1)) return;
+    tab.automationLayout = layout;
+    const bounds = { x: 0, y: 0, width: layout.width, height: layout.height };
+    // Move the SAME guest into a dedicated never-shown native host. An occluded
+    // child of the main renderer can stop compositor wheel/drag processing.
+    const host = ensureAutomationWindow(layout);
+    attachNativeHost(tab, host, host === window ? 0 : undefined);
+    if (tab.clipView) { tab.clipView.setBounds(bounds); tab.view.setBounds(bounds); tab.clipView.setVisible(true); }
+    else tab.view.setBounds(bounds);
+    tab.view.setVisible(true);
+    const key = JSON.stringify([layout.emulation, layout.scale, layout.zoom]);
+    if (!layout.emulation && tab.emulationActive) { contents.disableDeviceEmulation(); tab.emulationActive = false; }
+    if (contents.getZoomFactor() !== layout.zoom) contents.setZoomFactor(layout.zoom);
+    if (layout.emulation && tab.committedUrl && !contents.isLoadingMainFrame() && key !== tab.emulationKey) {
+      contents.enableDeviceEmulation({ screenPosition: 'desktop', screenSize: { ...layout.emulation }, viewPosition: { x: 0, y: 0 }, deviceScaleFactor: 1, viewSize: { ...layout.emulation }, scale: layout.scale });
+      tab.emulationActive = true;
+    }
+    if (!layout.emulation || tab.emulationActive) tab.emulationKey = key;
+    tab.viewWidth = layout.width;
+    automationArea = { bounds: { width: layout.width, height: layout.height }, visible: { x: 0, y: 0, width: layout.width, height: layout.height } };
+    inputOwner = { tab, contents, view: tab.view };
   }
 
   // A page wider than a narrow panel (fixed-width sites) is scaled down so its whole
@@ -270,7 +335,7 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
   async function measureFit(tab) {
     try {
       const contents = guest(tab);
-      if (!contents || !tabAlive(tab) || tab.emulationActive) return;
+      if (!contents || !tabAlive(tab) || tab.emulationActive || !inputArea || tab.automating) return;
       const url = contents.getURL();
       if (!url || url === 'about:blank' || !browserUrlAllowed(url, appOrigin)) return;
       const width = Math.round(tab.viewWidth ?? 0);
@@ -357,15 +422,6 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
       timer.unref?.();
     });
   }
-  /** Ask the renderer to bring the browser panel forward, and wait for it. */
-  async function ensureVisible(timeoutMs) {
-    if (inputArea) return { visible: true, reason: '' };
-    try { if (window.isMinimized()) window.restore(); } catch { /* ignore */ }
-    publishGlobal({ openRequested: state.openRequested + 1 });
-    if (lastRequested && !viewport.visible && lastRequested.visible) resumeAfterWindowState();
-    return waitVisible(timeoutMs);
-  }
-
   function hideForRendererChange(reason = '应用界面正在刷新布局') {
     inputArea = null;
     inputOwner = null;
@@ -373,6 +429,7 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
     if (typeof reason === 'string') hiddenReason = reason;
     viewport = { ...viewport, visible: false };
     for (const tab of tabs) hideTab(tab);
+    applyViewport();
   }
 
   /**
@@ -393,8 +450,6 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
 
   function settleAfterWindowChange() {
     clearTimeout(windowSettleTimer);
-    for (const timer of debuggerTimers) clearTimeout(timer);
-    debuggerTimers.clear();
     windowSettleTimer = setTimeout(() => {
       windowSettleTimer = undefined;
       if (disposed || !alive() || viewport.visible || !lastRequested?.visible) return;
@@ -691,6 +746,7 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
       window.contentView.addChildView(tab.clipView);
       tab.clipView.addChildView(tab.view);
     } else window.contentView.addChildView(tab.view);
+    tab.nativeHost = window;
     const userAgent = contents.getUserAgent().replace(/\s(?:Local-?Harness|Harness-?Gemini|local-harness)\/\S+/gi, '');
     contents.setUserAgent(userAgent);
     const watch = (event, callback) => on(contents, event, callback, tab.listeners);
@@ -719,6 +775,10 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
     watch('dom-ready', () => { tab.emulationKey = undefined; if (tabAlive(tab)) applyViewport(); });
     watch('did-start-navigation', (event, url, _inPlace, isMainFrame) => {
       if (!(event.isMainFrame ?? isMainFrame)) return;
+      // Every main-frame document transition invalidates snapshot refs and input leases.
+      tab.documentRevision++;
+      tab.snapshotRevision = null;
+      tab.pendingInputs?.clear();
       // A new document loads at its natural zoom; its fitted width is measured afresh.
       tab.pageWidth = null;
       tab.fitZoom = 1;
@@ -732,6 +792,9 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
     });
     watch('did-navigate-in-page', (_event, url, isMainFrame) => {
       if (!isMainFrame) return;
+      tab.documentRevision++;
+      tab.snapshotRevision = null;
+      tab.pendingInputs?.clear();
       tab.committedUrl = url;
       recordHistory(tab, url, contents);
       update({ url: url === 'about:blank' ? '' : url });
@@ -836,14 +899,16 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
     clearTimeout(tab.fitTimer);
     tab.fitTimer = undefined;
     hideTab(tab);
+    if (guest(tab)) releaseDebugger(guest(tab));
     for (const remove of tab.listeners.splice(0)) remove();
     // 1.4.4: closing a tab no longer cancels the downloads it started.
     if (tab.view) {
-      try { if (!window.isDestroyed()) window.contentView.removeChildView(tab.clipView ?? tab.view); } catch { /* Window is closing. */ }
+      try { if (tab.nativeHost && !tab.nativeHost.isDestroyed()) tab.nativeHost.contentView.removeChildView(tab.clipView ?? tab.view); } catch { /* Window is closing. */ }
       const contents = guest(tab);
       if (contents) contents.close({ waitForBeforeUnload: false });
       tab.view = undefined;
       tab.clipView = undefined;
+      tab.nativeHost = undefined;
     }
   }
 
@@ -994,6 +1059,7 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
       url: typeof raw.url === 'string' && raw.url ? raw.url.slice(0, 4096) : tab.page.url,
       title: (typeof raw.title === 'string' ? raw.title : tab.page.title).slice(0, 512),
       text, links, truncated: full.length > MAX_PAGE_TEXT, error: null,
+      visible: Boolean(inputArea), hiddenReason: describeHidden(),
     };
   }
 
@@ -1001,7 +1067,7 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
     if (!alive()) return unavailableState();
     if (!resolveNativeBrowserLayout(value, window.getContentBounds(), main.getZoomFactor())) return { ...getState(), error: '浏览器显示区域无效。' };
     const requested = { ...value, ...(value.clip ? { clip: { ...value.clip } } : {}), ...(value.emulation ? { emulation: { ...value.emulation } } : {}) };
-    if (!requested.visible) hiddenReason = (activeTab()?.automating ?? 0) > 0 ? '代理操作期间浏览器面板被收起（切换会话、折叠面板或切换右侧标签）' : '浏览器面板已被收起，或右侧切换到了其他面板';
+    if (!requested.visible) hiddenReason = '浏览器面板已被收起，或右侧切换到了其他面板；后台视口仍可用';
     viewport = requested;
     lastRequested = requested;
     viewportRevision++;
@@ -1018,6 +1084,7 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
     if (!presentation) return { ...getState(), error: '浏览器显示设置无效。' };
     try { savePresentation(presentationPath, presentation); }
     catch { return { ...getState(), error: '无法保存浏览器显示设置。' }; }
+    for (const tab of tabs) tab.automationLayout = null;
     return publishGlobal({ presentation });
   }
 
@@ -1091,6 +1158,12 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
 
   /** Read the interactive surface of the page: refs, roles, names and rectangles. */
   async function snapshot() {
+    if (inputBusy) return { url: '', title: '', viewport: null, elements: [], truncated: false, error: '内置浏览器正在执行输入或快照操作，请等待完成后重试。' };
+    inputBusy = true;
+    try { return await takeSnapshot(); } finally { inputBusy = false; }
+  }
+
+  async function takeSnapshot() {
     const tab = activeTab();
     const contents = guest(tab);
     const view = tab?.view;
@@ -1098,21 +1171,21 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
     if (!alive() || !contents) return { ...empty, error: '内置浏览器暂时不可用。' };
     if (!tab.page.url) return { ...empty, error: '内置浏览器当前没有打开的网页。' };
     if (contents.isLoading()) await waitForLoad(contents, 5_000);
+    applyViewport();
+    const revision = tab.documentRevision;
     let raw;
     try {
       assertInputTarget(tab, contents, view);
       const measured = await contents.executeJavaScript(pageScript('measure'), false);
       assertInputTarget(tab, contents, view);
       if (!measured || !['width', 'height'].every(key => Number.isFinite(measured[key]) && measured[key] > 0 && measured[key] <= 10_000_000)) throw new Error('无法测量网页视口。');
-      // A hidden panel still has a page viewport, but none of it is in the panel.
-      let geometry;
-      try { geometry = inputGeometry(tab, contents, view); }
-      catch { geometry = { bounds: { width: measured.width, height: measured.height }, visible: { x: 0, y: 0, width: 0, height: 0 } }; }
+      const geometry = inputGeometry(tab, contents, view, revision);
       const visibleRect = pageVisibleRect(geometry, measured);
       raw = await contents.executeJavaScript(pageScript('snapshot', { visibleRect }), false);
-      assertInputTarget(tab, contents, view);
+      inputGeometry(tab, contents, view, revision);
+      tab.snapshotRevision = revision;
     }
-    catch { raw = null; }
+    catch (error) { return { ...empty, url: tab.page.url, error: '无法读取页面结构：' + String(error?.message || error).slice(0, 400) }; }
     if (!raw || typeof raw !== 'object') return { ...empty, url: tab.page.url, error: '无法读取这个页面的结构，请重新加载后再试。' };
     if (typeof raw.error === 'string' && raw.error) return { ...empty, url: tab.page.url, error: raw.error.slice(0, 500) };
     const viewportInfo = raw.viewport && typeof raw.viewport === 'object' ? raw.viewport : {};
@@ -1195,65 +1268,13 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
     finally { clearTimeout(timer); }
   }
 
-  async function captureOffscreen(tab, contents) {
-    if (!BrowserWindow) return null;
-    const area = lastRequested?.clip ?? lastRequested;
-    const width = Math.round(Math.min(1600, Math.max(320, Number(tab.viewWidth) || Number(area?.width) || 1280)));
-    const height = Math.round(Math.min(1600, Math.max(320, Number(area?.height) || 900)));
-    let scroll = { x: 0, y: 0 };
-    try {
-      const value = await contents.executeJavaScript('({ x: scrollX, y: scrollY })', false);
-      if (Number.isFinite(value?.x) && Number.isFinite(value?.y)) scroll = value;
-    } catch { /* Start at the top. */ }
-    const shot = new BrowserWindow({
-      show: false, width, height, useContentSize: true, frame: false, skipTaskbar: true, paintWhenInitiallyHidden: true,
-      webPreferences: {
-        offscreen: true, session: tab.viewLocal ? ensureLocalSession() : ensureSession(), sandbox: true, contextIsolation: true, nodeIntegration: false,
-        webSecurity: true, allowRunningInsecureContent: false, webviewTag: false, javascript: true,
-        disableDialogs: true, backgroundThrottling: false, devTools: false, spellcheck: false,
-        disableBlinkFeatures: 'DirectSockets,WebTransport',
-      },
-    });
-    const view = shot.webContents;
-    const captureTab = { view: { webContents: view }, viewLocal: tab.viewLocal, localRoot: tab.localRoot, privateOrigins: new Set(), hostNavigation: null };
-    if (restrictedAddress(contents.getURL()) && privateAllowedFrom(tab, contents.getURL(), frameOrigin(contents.mainFrame))) captureTab.privateOrigins.add(originFor(contents.getURL()));
-    beginHostNavigation(captureTab, contents.getURL());
-    captureGuests.add(captureTab);
-    let painted = null;
-    let loadTimer;
-    try {
-      hardenGuest(view, { local: tab.viewLocal });
-      await (tab.viewLocal ? localSessionReady : sessionReady);
-      view.setWindowOpenHandler(() => ({ action: 'deny' }));
-      view.on('will-navigate', event => event.preventDefault());
-      view.on('will-redirect', event => { if (!browserUrlAllowed(event.url, appOrigin)) event.preventDefault(); });
-      view.on('paint', (_event, _dirty, image) => { if (!image.isEmpty()) painted = image; });
-      view.setFrameRate(30);
-      if (contents.getZoomFactor() > 0) view.setZoomFactor(tab.emulationActive ? 1 : contents.getZoomFactor());
-      const loaded = view.loadURL(contents.getURL());
-      const timeout = new Promise((_resolve, reject) => { loadTimer = setTimeout(() => reject(new Error('offscreen load timeout')), 15_000); loadTimer.unref?.(); });
-      await Promise.race([loaded, timeout]);
-      clearTimeout(loadTimer);
-      if (scroll.x || scroll.y) await view.executeJavaScript(`scrollTo(${Math.round(scroll.x)}, ${Math.round(scroll.y)})`, false).catch(() => {});
-      // Let late layout, fonts and images settle, then force a fresh frame.
-      await new Promise(resolve => { const t = setTimeout(resolve, 450); t.unref?.(); });
-      view.invalidate();
-      await new Promise(resolve => { const t = setTimeout(resolve, 200); t.unref?.(); });
-      let image = await view.capturePage().catch(() => null);
-      if (!image || image.isEmpty()) image = painted;
-      return image && !image.isEmpty() ? image : null;
-    } finally {
-      clearTimeout(loadTimer);
-      captureGuests.delete(captureTab);
-      if (!shot.isDestroyed()) shot.destroy();
-    }
-  }
-
   async function captureScreenshot() {
+    applyViewport();
     const tab = activeTab();
     const contents = guest(tab);
     if (!alive() || !contents) return { ok: false, error: '内置浏览器暂时不可用。' };
     if (!tab.page.url) return { ok: false, error: '内置浏览器当前没有打开的网页。' };
+    const revision = tab.documentRevision;
     try {
       if (contents.isLoading()) await waitForLoad(contents, 8_000);
       const onScreen = Boolean(inputArea) && window.isVisible() && !window.isMinimized();
@@ -1276,9 +1297,10 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
         } catch { image = null; }
       }
       // Capture the live document first, including form/canvas/DOM state, even while hidden.
-      // A fresh offscreen renderer remains available if Chromium cannot capture that surface.
+      // Never reload a substitute document: failure is preferable to a misleading image.
       if (!image || image.isEmpty()) image = await captureLiveHidden(contents);
-      if (!image || image.isEmpty()) image = await captureOffscreen(tab, contents);
+      assertInputTarget(tab, contents, tab.view);
+      if (tab.documentRevision !== revision) return { ok: false, error: '截屏期间网页已切换，请重试。' };
       if (!image || image.isEmpty()) return { ok: false, error: '截屏为空；页面可能还没有完成绘制，请稍后重试。' };
       const size = image.getSize();
       // Keep the long edge within a sane limit: the model does not gain detail from a
@@ -1320,7 +1342,7 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
   function pendingText(list) {
     if (!list.length) return '';
     const items = list.map(item => `${item.ref} ${item.role || ''}“${String(item.name || '').slice(0, 30)}”${item.context ? `（${item.context.slice(0, 30)}）` : ''}${item.hidden ? '' : ` = “${String(item.value).slice(0, 60)}”`}`).join('；');
-    return ` 注意：页面上还有未提交的输入：${items}。这些值只是填进了输入框，尚未通过点击保存/提交生效；请先让面板显示后完成提交，或告诉用户这些修改没有生效（不要根据输入框里显示的值判断已生效）。`;
+    return ` 注意：页面上还有未提交的输入：${items}。这些值只是填进了输入框，尚未通过点击保存/提交生效；请点击保存/提交并核对结果，或告诉用户这些修改没有生效（不要根据输入框里显示的值判断已生效）。`;
   }
 
   /** Bind every asynchronous input step to the original active native guest. */
@@ -1330,14 +1352,19 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
     }
   }
 
-  function inputGeometry(tab, contents, view) {
+  function inputGeometry(tab, contents, view, revision = undefined) {
     assertInputTarget(tab, contents, view);
-    if (!window.isVisible() || window.isMinimized() || !ownUrl(main.getURL()) || main.isLoadingMainFrame()
-      || !viewport.visible || !inputArea || inputOwner?.tab !== tab || inputOwner?.contents !== contents || inputOwner?.view !== view) {
-      throw new Error('内置浏览器面板当前没有显示，已取消输入（' + (describeHidden() || '正在重新布局') + '）。');
+    if (revision !== undefined && tab.documentRevision !== revision) {
+      throw new Error('网页文档已切换，为避免向新页面继续输入已取消；请重新调用 browser_snapshot。');
     }
-    // Read the current layout, never an area captured before a canvas reveal/resize.
-    return { bounds: { ...inputArea.bounds }, visible: { ...inputArea.visible } };
+    // Host hide/minimize may be observed before its event callback has run.
+    if (inputArea && (!window.isVisible() || window.isMinimized())) applyViewport();
+    if (!ownUrl(main.getURL()) || main.isLoadingMainFrame() || !automationArea
+      || inputOwner?.tab !== tab || inputOwner?.contents !== contents || inputOwner?.view !== view) {
+      throw new Error('内置浏览器自动化视口当前不可用，已取消输入。');
+    }
+    // Read live geometry, not a crop captured before a reveal/resize.
+    return { bounds: { ...automationArea.bounds }, visible: { ...automationArea.visible } };
   }
 
   function cancelCanvasReveals(predicate = () => true) {
@@ -1388,37 +1415,48 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
     const view = tab?.view;
     if (!alive() || !contents) return { ok: false, error: '内置浏览器暂时不可用。' };
     if (!tab.page.url) return { ok: false, error: '内置浏览器当前没有打开的网页。' + pendingText(pendingList(tab)) };
+    if (inputBusy) return { ok: false, error: '内置浏览器正在执行另一个输入操作，请等待完成后重试。' };
+    inputBusy = true;
+    let normalized;
+    let dispatched = false;
+    let pressedMouse = null;
+    const pressedKeys = new Map();
     try {
-      const normalized = normalizeRequest(request);
+      normalized = normalizeRequest(request);
       if (contents.isLoading()) await waitForLoad(contents, 5_000);
-      // 1.4.1-browserfix: one rule for every input action. Real input needs the panel on
-      // screen, so bring it up first and only refuse when it truly cannot be shown.
-      if (!inputArea) {
-        const shown = await ensureVisible(4_000);
-        if (!shown.visible) {
-          return { ok: false, error: `内置浏览器面板当前没有显示（原因：${shown.reason || '未知'}），已尝试自动打开但没有成功，本次 ${normalized.kind} 没有执行。请让用户展开右侧浏览器面板后重试。` + pendingText(pendingList(tab)) };
-        }
-      }
-      inputGeometry(tab, contents, view);
+      // No reveal, restore, show or OS focus: prepare the existing guest in place.
+      applyViewport();
+      const revision = tab.documentRevision;
+      const usesRef = normalized.ref !== undefined || normalized.from?.ref !== undefined || normalized.to?.ref !== undefined;
+      if (usesRef && tab.snapshotRevision !== revision) throw new Error('网页已变化或还没有有效快照，请重新调用 browser_snapshot 获取 ref。');
+      inputGeometry(tab, contents, view, revision);
+      // This focuses only Chromium's input recipient; it never focuses/restores the host window.
+      contents.focus();
       const input = createBrowserInput({
-        getGeometry: () => inputGeometry(tab, contents, view),
+        getGeometry: () => inputGeometry(tab, contents, view, revision),
+        allowScrollFallback: () => !inputArea,
         reveal: point => revealCanvasPoint(tab, contents, view, point),
         evaluate: async script => {
-          inputGeometry(tab, contents, view);
+          inputGeometry(tab, contents, view, revision);
           const result = await contents.executeJavaScript(script, false);
-          inputGeometry(tab, contents, view);
+          inputGeometry(tab, contents, view, revision);
           return result;
         },
         sendInput: event => {
-          const geometry = inputGeometry(tab, contents, view);
+          const geometry = inputGeometry(tab, contents, view, revision);
           if (event && ('x' in event || 'y' in event)) {
             const area = geometry.visible;
             if (!Number.isFinite(event.x) || !Number.isFinite(event.y) || event.x < area.x || event.y < area.y
               || event.x > area.x + area.width - 1 || event.y > area.y + area.height - 1) throw new Error('输入位置已离开浏览器可见区域，为避免点错已取消。');
           }
           contents.sendInputEvent(event);
+          if (event.type === 'mouseDown') { dispatched = true; pressedMouse = event; }
+          else if (event.type === 'mouseUp') pressedMouse = null;
+          else if (event.type === 'keyDown') { dispatched = true; pressedKeys.set(event.keyCode, event); }
+          else if (event.type === 'keyUp') pressedKeys.delete(event.keyCode);
+          else if (event.type === 'mouseWheel') dispatched = true;
         },
-        insertText: text => { inputGeometry(tab, contents, view); return contents.insertText(text); },
+        insertText: text => { inputGeometry(tab, contents, view, revision); dispatched = true; return contents.insertText(text); },
         delay: ms => new Promise(resolve => setTimeout(resolve, ms)),
       });
       tab.automating = (tab.automating ?? 0) + 1;
@@ -1429,18 +1467,29 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
       const url = contents.getURL().slice(0, 4096);
       if (!tab.pendingInputs || tab.pendingInputsUrl !== url) { tab.pendingInputs = new Map(); tab.pendingInputsUrl = url; }
       if (normalized.kind === 'type') {
-        if (result.submitted || !result.stillPresent) tab.pendingInputs.delete(normalized.ref);
-        else tab.pendingInputs.set(normalized.ref, { ref: normalized.ref, role: result.target?.role ?? '', name: result.target?.name ?? '', context: result.target?.context ?? '', value: result.valueAfter ?? normalized.text, hidden: result.valueHidden === true });
-      } else if (normalized.kind === 'press' && normalized.text !== undefined && result.focusedElement?.ref) {
-        tab.pendingInputs.set(result.focusedElement.ref, { ref: result.focusedElement.ref, role: result.focusedElement.role, name: result.focusedElement.name, context: result.focusedElement.context ?? '', value: normalized.text });
-      } else if (normalized.kind === 'press' && normalized.keys.some(key => key.key === 'Return')) {
-        tab.pendingInputs.clear();
+        if (!result.stillPresent) tab.pendingInputs.delete(normalized.ref);
+        else tab.pendingInputs.set(normalized.ref, { ref: normalized.ref, role: result.target?.role ?? '', name: result.target?.name ?? '', context: result.target?.context ?? '', ...(result.valueHidden ? {} : { value: result.valueAfter ?? normalized.text }), hidden: result.valueHidden === true });
+      } else if (normalized.kind === 'press' && normalized.text !== undefined && result.inputTarget?.ref) {
+        const target = result.inputTarget;
+        tab.pendingInputs.set(target.ref, { ref: target.ref, role: target.role, name: target.name, context: target.context ?? '', ...(result.valueHidden ? {} : { value: result.valueAfter ?? normalized.text }), hidden: result.valueHidden === true });
       }
       // A click may well be the submit; keep the list but let the model know to verify.
-      return { ok: true, result: { ...result, url, pendingInputs: pendingList(tab) } };
+      return { ok: true, result: { ...result, url, pendingInputs: pendingList(tab), visible: Boolean(inputArea), hiddenReason: describeHidden() } };
     } catch (error) {
       const text = error && error.message ? String(error.message) : String(error ?? '');
+      // A dispatch followed by navigation is not a preflight failure. Never silently
+      // retry a possibly completed click/submit. The model must inspect the new page.
+      if (dispatched && /文档已切换/.test(text) && guest(tab) === contents && activeTab() === tab) {
+        return { ok: true, result: { action: normalized.kind, url: contents.getURL().slice(0, 4096), dispatched: true, pageChanged: true, needsVerification: true, stillPresent: false, pendingInputs: pendingList(tab), visible: Boolean(inputArea), hiddenReason: describeHidden() } };
+      }
       return { ok: false, error: (text.slice(0, 400) || '内置浏览器未能完成这个操作。') + pendingText(pendingList(tab)) };
+    } finally {
+      // Release only the original recipient, never forward a release into a new tab/document.
+      try { if (guest(tab) === contents && !contents.isDestroyed()) {
+        if (pressedMouse) contents.sendInputEvent({ ...pressedMouse, type: 'mouseUp' });
+        for (const event of pressedKeys.values()) contents.sendInputEvent({ ...event, type: 'keyUp' });
+      } } catch { /* A destroyed original recipient has no held input state. */ }
+      inputBusy = false;
     }
   }
 
@@ -1610,6 +1659,7 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
   function dispose() {
     if (disposed) return;
     disposed = true;
+    automationArea = null;
     inputArea = null;
     inputOwner = null;
     cancelCanvasReveals();
@@ -1622,6 +1672,11 @@ export function createEmbeddedBrowser({ window, appOrigin, WebContentsView, View
     if (downloadTimer) { clearTimeout(downloadTimer); downloadTimer = null; }
     for (const remove of listeners.splice(0)) remove();
     for (const tab of tabs) destroyTab(tab);
+
+    for (const timer of debuggerTimers) clearTimeout(timer);
+    debuggerTimers.clear();
+    if (automationWindow && !automationWindow.isDestroyed()) automationWindow.destroy();
+    automationWindow = null;
     tabs.length = 0;
     activeTabId = null;
     // Keep the root request blocker until all guests have closed. Cookies remain

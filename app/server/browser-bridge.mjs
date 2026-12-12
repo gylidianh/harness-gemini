@@ -56,10 +56,7 @@ export function normalizeBrowserPayload(action, payload) {
   if (action === 'open') {
     const title = cleanText(result.title, MAX_TITLE, { allowEmpty: true });
     const out = { url: cleanUrl(result.url), title: title ?? '', loading: result.loading === true };
-    if (typeof result.visible === 'boolean') out.visible = result.visible;
-    const reason = cleanText(result.hiddenReason, 200, { allowEmpty: true });
-    if (reason) out.hiddenReason = reason;
-    return out;
+    return { ...out, ...panelStatus(result) };
   }
   const text = cleanText(result.text, MAX_BROWSER_TEXT, { allowEmpty: true });
   if (text === null) throw new HttpError(502, '内置浏览器返回的页面文字格式不正确。');
@@ -73,7 +70,7 @@ export function normalizeBrowserPayload(action, payload) {
       links.push({ text: cleanText(link.text, 200, { allowEmpty: true }) ?? url, url });
     }
   }
-  return { url: cleanUrl(result.url), title: title ?? '', text, truncated: result.truncated === true, links };
+  return { url: cleanUrl(result.url), title: title ?? '', text, truncated: result.truncated === true, links, ...panelStatus(result) };
 }
 
 function boundedInteger(value, minimum, maximum) {
@@ -154,9 +151,18 @@ function targetInfo(value) {
   return out;
 }
 
+/** Host-reported panel visibility is metadata; never gate background automation on it. */
+function panelStatus(result) {
+  const out = {};
+  if (typeof result.visible === 'boolean') out.visible = result.visible;
+  const reason = cleanText(result.hiddenReason, 200, { allowEmpty: true });
+  if (reason) out.hiddenReason = reason;
+  return out;
+}
+
 /** Inputs typed but not yet submitted, and whether the panel is on screen. */
 function pageStatus(result) {
-  const out = {};
+  const out = panelStatus(result);
   if (Array.isArray(result.pendingInputs)) {
     out.pendingInputs = result.pendingInputs.slice(0, 10).filter(isObject).map(item => {
       const entry = targetInfo(item) ?? {};
@@ -165,9 +171,6 @@ function pageStatus(result) {
       return entry;
     });
   }
-  if (typeof result.visible === 'boolean') out.visible = result.visible;
-  const reason = cleanText(result.hiddenReason, 200, { allowEmpty: true });
-  if (reason) out.hiddenReason = reason;
   return out;
 }
 
@@ -187,6 +190,7 @@ export function normalizeScreenshotPayload(result) {
     url: cleanUrl(result.url), title: cleanText(result.title, MAX_TITLE, { allowEmpty: true }) ?? '',
     image: result.image, mime: 'image/png', width, height,
     bytes: boundedInteger(result.bytes, 0, MAX_SCREENSHOT_CHARS) ?? 0,
+    ...panelStatus(result),
   };
 }
 
@@ -202,6 +206,7 @@ export function normalizeActPayload(result) {
   };
   return {
     action, url: cleanUrl(result.url), target,
+    dispatched: result.dispatched === true, pageChanged: result.pageChanged === true, needsVerification: result.needsVerification === true, submissionAttempted: result.submissionAttempted === true,
     scrolled: result.scrolled === true, moved: result.moved === true, stillPresent: result.stillPresent === true,
     characters: boundedInteger(result.characters, 0, 4_000) ?? 0,
     submitted: result.submitted === true, replaced: result.replaced === true, focused: result.focused === true,
@@ -214,6 +219,7 @@ export function normalizeActPayload(result) {
     scrollBefore: optionalInteger(result.scrollBefore, 10_000_000),
     scrolledBy: optionalInteger(result.scrolledBy, 10_000_000),
     scrollContainer: cleanText(result.scrollContainer, 120, { allowEmpty: true }) ?? '',
+    scrollMethod: cleanText(result.scrollMethod, 40, { allowEmpty: true }) ?? '',
     atTop: result.atTop === true, atBottom: result.atBottom === true,
     focusedElement: targetInfo(result.focusedElement),
     hitVerified: result.hitVerified === true,

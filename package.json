@@ -1,9 +1,9 @@
 {
   "name": "harness-gemini-development",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "private": true,
   "type": "module",
-  "description": "Development and packaging tools for Harness Gemini 2.1.0",
+  "description": "Development and packaging tools for Harness Gemini 2.1.1",
   "engines": {
     "node": ">=22.12"
   },

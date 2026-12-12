@@ -30,6 +30,7 @@ function mainHarness() {
     async loadURL(url) { this.url = url; this.mainFrame.url = url; this.emit('did-navigate', {}, url); this.emit('did-stop-loading'); }
     close() { this.destroyed = true; this.emit('destroyed'); }
     send(channel, payload) { this.messages ??= []; this.messages.push({ channel, payload }); this.onSend?.(channel, payload); }
+    focus() {}
     sendInputEvent(event) { this.events.push(event); } insertText(text) { this.text = text; }
     async executeJavaScript(script) {
       const request = JSON.parse(script);
@@ -51,7 +52,7 @@ function mainHarness() {
   vm.runInContext(code + '\nglobalThis.createHost = createEmbeddedBrowser;', context);
   const browser = context.createHost({ window, appOrigin: 'http://127.0.0.1:12345', WebContentsView: NativeView, View: NativeView, session: { fromPartition: () => sharedSession }, ipcMain, presentationPath: '' });
   const trusted = { sender: main, senderFrame: main.mainFrame };
-  return { browser, main, window, handlers, trusted, get inputOptions() { return inputOptions; }, setAction(run) { inputAction = run; }, async ready() { await browser.navigate('https://example.com/'); browser.setViewport(area); }, complete(event, ...args) { return handlers.get('harness:browser-canvas-reveal-complete')(event, ...args); } };
+  return { browser, main, window, handlers, trusted, get inputOptions() { return inputOptions; }, setAction(run) { inputAction = run; }, async ready() { await browser.navigate('https://example.com/'); browser.setViewport(area); await browser.snapshot(); }, complete(event, ...args) { return handlers.get('harness:browser-canvas-reveal-complete')(event, ...args); } };
 }
 
 await test('main trusted frame + nonce + forced viewport acknowledgement', async () => {
@@ -118,17 +119,17 @@ await test('main pending reveal immediately cancels on tab switch, hidden window
   }
 });
 
-await test('main every send/text/evaluate validates live visibility and original tab/guest', async () => {
+await test('main every send/text/evaluate allows background and validates original tab/guest', async () => {
   const host = mainHarness();
   try {
     await host.ready();
     const original = host.browser.getState().activeTabId;
     host.setAction(async input => {
       host.window.shown = false;
-      assert.throws(() => input.getGeometry(), /没有显示/);
-      assert.throws(() => input.sendInput({ type: 'keyDown', keyCode: 'A' }), /没有显示/);
-      assert.throws(() => input.insertText('secret'), /没有显示/);
-      host.window.shown = true;
+      assert.deepEqual(plain(input.getGeometry().visible), { x: 0, y: 0, width: 1000, height: 600 });
+      input.sendInput({ type: 'keyDown', keyCode: 'A' });
+      input.insertText('background text');
+      host.window.shown = true; host.browser.setViewport(area);
       assert.throws(() => input.sendInput({ type: 'mouseDown', x: 800, y: 300 }), /可见区域/);
       const next = await host.browser.newTab('https://example.org/');
       assert.notEqual(next.activeTabId, original);
@@ -139,8 +140,8 @@ await test('main every send/text/evaluate validates live visibility and original
       return {};
     });
     assert.equal((await host.browser.act({ action: 'click', ref: 'h1' })).ok, false);
-    assert.equal(host.browser.getWebContents(original).events.length, 0);
-    host.browser.activateTab(original); host.browser.setViewport(area);
+    assert.equal(host.browser.getWebContents(original).events.length, 2);
+    host.browser.activateTab(original); host.browser.setViewport(area); await host.browser.snapshot();
     const guest = host.browser.getWebContents();
     host.setAction(async input => { guest.close(); assert.throws(() => input.getGeometry(), /切换/); return {}; });
     assert.equal((await host.browser.act({ action: 'click', ref: 'h1' })).ok, false);
@@ -158,7 +159,8 @@ await test('main snapshot receives page-space visibleRect; preserves inViewport 
     assert.equal(value.elements[1].inViewport, false);
     host.window.shown = false;
     const hidden = await host.browser.snapshot();
-    assert.deepEqual(plain(hidden.viewport.visibleRect), { x: 0, y: 0, width: 0, height: 0 });
+    assert.deepEqual(plain(hidden.viewport.visibleRect), { x: 0, y: 0, width: 1000, height: 600 });
+    assert.equal(hidden.visible, false);
   } finally { host.browser.dispose(); }
 });
 

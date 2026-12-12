@@ -508,6 +508,31 @@ function harnessPage(req) {
       registry.scrollTarget = target;
       return scrollInfo(target);
     }
+    if (req.op === 'scrollArm') {
+      if (registry.wheelGuard) registry.wheelGuard.remove();
+      const guard = { delivered: false, cancelled: false };
+      const listener = event => { guard.delivered = true; queueMicrotask(() => { guard.cancelled ||= event.defaultPrevented; }); };
+      const view = registry.scrollTarget?.ownerDocument?.defaultView || window;
+      view.addEventListener('wheel', listener, { capture: true, passive: true });
+      guard.remove = () => view.removeEventListener('wheel', listener, true);
+      registry.wheelGuard = guard;
+      return { armed: true };
+    }
+    if (req.op === 'scrollGuard') {
+      const guard = registry.wheelGuard;
+      const out = { delivered: guard?.delivered === true, cancelled: guard?.cancelled === true };
+      if (req.remove && guard) { guard.remove(); registry.wheelGuard = null; }
+      return out;
+    }
+    if (req.op === 'scrollBy') {
+      // Fallback is allowed only when hidden Chromium never delivered native wheel.
+      const target = registry.scrollTarget;
+      if (!target || !target.isConnected || !Number.isFinite(req.amount) || Math.abs(req.amount) > 20000) return { error: '滚动目标已变化。' };
+      const top = target.scrollTop + req.amount;
+      if (target === pageScroller()) window.scrollTo({ top, left: scrollX, behavior: 'instant' });
+      else target.scrollTo({ top, behavior: 'instant' });
+      return scrollInfo(target);
+    }
     if (req.op === 'scrollRead') return scrollInfo(registry.scrollTarget && registry.scrollTarget.isConnected ? registry.scrollTarget : pageScroller());
     if (req.op === 'scrollJump') {
       const target = registry.scrollTarget && registry.scrollTarget.isConnected ? registry.scrollTarget : pageScroller();
@@ -669,12 +694,12 @@ export function pageVisibleRect(geometry, page) {
   return { x, y, width: right - x, height: bottom - y };
 }
 
-export function createBrowserInput({ evaluate, sendInput, insertText, measure, bounds, visible, getGeometry, reveal, delay }) {
+export function createBrowserInput({ evaluate, sendInput, insertText, measure, bounds, visible, getGeometry, reveal, delay, allowScrollFallback = () => false }) {
   const geometry = () => {
     const raw = getGeometry ? getGeometry() : { bounds, visible };
     const b = raw?.bounds; const a = raw?.visible ?? { x: 0, y: 0, width: b?.width ?? 0, height: b?.height ?? 0 };
     if (!b || !a || ![b.width, b.height, a.x, a.y, a.width, a.height].every(Number.isFinite) || b.width <= 1 || b.height <= 1 || a.width <= 1 || a.height <= 1) {
-      fail('内置浏览器面板当前没有显示，无法像真实用户一样操作页面。', { code: 'panel-hidden' });
+      fail('内置浏览器自动化视口无效，无法安全定位页面。', { code: 'panel-hidden' });
     }
     return { bounds: { ...b }, visible: { ...a } };
   };
@@ -839,7 +864,7 @@ export function createBrowserInput({ evaluate, sendInput, insertText, measure, b
     await nativeClick(target, 1, ref, '这个输入框');
     await delay(60);
     if (replace) await pressKeys([{ key: 'A', modifiers: ['control'] }]);
-    if (text) insertText(text);
+    if (text) await insertText(text);
     else if (replace) await pressKeys([{ key: 'Backspace', modifiers: [] }]);
     await delay(80);
     // Read back before submitting: after Enter the field may be cleared or replaced.
@@ -851,7 +876,7 @@ export function createBrowserInput({ evaluate, sendInput, insertText, measure, b
     const after = await evaluate(resolveRefScript(ref, { scroll: false }));
     const result = {
       action: 'type', ref, target: targetOf(before, ref), characters: text.length,
-      submitted: submit === true, replaced: replace === true, stillPresent: Boolean(after && after.found === true),
+      submitted: false, submissionAttempted: submit === true, replaced: replace === true, stillPresent: Boolean(after && after.found === true),
     };
     if (typed && typed.password) result.valueHidden = true;
     else if (typed && typeof typed.value === 'string') {
@@ -871,14 +896,19 @@ export function createBrowserInput({ evaluate, sendInput, insertText, measure, b
     const focusedBefore = await activeElement();
     if (text !== undefined) {
       if (!focusedBefore || !focusedBefore.editable) fail('当前获得焦点的不是输入框，未输入文字；请带上输入框的 ref，或改用 type。');
-      insertText(text);
+      await insertText(text);
       await delay(60);
     }
+    const typed = text !== undefined && focusedBefore?.ref ? await readValue(focusedBefore.ref) : null;
     await pressKeys(keys);
     await delay(160);
     const focusedElement = await activeElement();
     const result = { action: 'press', keys: keys.map(combo => combo.label), focused: Boolean(focusedElement), focusedElement };
-    if (text !== undefined) result.characters = text.length;
+    if (text !== undefined) {
+      result.characters = text.length; result.inputTarget = focusedBefore;
+      if (typed?.password) result.valueHidden = true;
+      else if (typeof typed?.value === 'string') result.valueAfter = typed.value.slice(0, 200);
+    }
     return result;
   }
 
@@ -897,19 +927,33 @@ export function createBrowserInput({ evaluate, sendInput, insertText, measure, b
     if (!before || typeof before !== 'object') fail('无法确定要滚动的区域。');
     if (before.error) fail(message(before.error));
     let after;
+    let scrollMethod = 'native-wheel';
     if (direction === 'top' || direction === 'bottom') {
       after = await evaluate(scrollScript(direction));
+      scrollMethod = 'scroll-jump';
     } else {
       if (keyOf(geometry()) !== r.key) fail('滚动前浏览器面板发生变化，已取消操作。');
       inside(anchor, '滚动位置', r);
-      const delta = direction === 'up' ? -amount : amount;
-      sendInput({ type: 'mouseWheel', x: anchor.x, y: anchor.y, deltaX: 0, deltaY: delta, wheelTicksX: 0, wheelTicksY: delta / 100, canScroll: true, hasPreciseScrollingDeltas: true });
-      await delay(220);
-      after = await evaluate(SCROLL_POSITION_SCRIPT);
+      // Electron native wheel deltas are positive toward the top (unlike DOM WheelEvent).
+      const delta = direction === 'up' ? amount : -amount;
+      await evaluate(pageScript('scrollArm'));
+      try {
+        sendInput({ type: 'mouseWheel', x: anchor.x, y: anchor.y, deltaX: 0, deltaY: delta, wheelTicksX: 0, wheelTicksY: delta / 100, canScroll: true, hasPreciseScrollingDeltas: true });
+        await delay(220);
+        after = await evaluate(SCROLL_POSITION_SCRIPT);
+        const guard = await evaluate(pageScript('scrollGuard'));
+        if (allowScrollFallback() && after?.scrollTop === before.scrollTop && guard?.delivered === false && !guard?.cancelled) {
+          // Do not override a page's wheel handler or prevented default. If no native
+          // event reached hidden Chromium, scroll only the already-resolved container.
+          if (keyOf(geometry()) !== r.key) fail('滚动前自动化视口已变化，已取消操作。');
+          after = await evaluate(pageScript('scrollBy', { amount: direction === 'up' ? -amount : amount }));
+          scrollMethod = 'hidden-scroll-fallback';
+        }
+      } finally { await evaluate(pageScript('scrollGuard', { remove: true })); }
     }
     if (!after || typeof after !== 'object' || after.error) fail(after?.error ? message(after.error) : '无法读取滚动后的位置。');
     return {
-      action: 'scroll', direction, ...(direction === 'up' || direction === 'down' ? { amount } : {}),
+      action: 'scroll', direction, scrollMethod, ...(direction === 'up' || direction === 'down' ? { amount } : {}),
       scrollY: after.scrollTop, scrollHeight: after.scrollHeight, scrollBefore: before.scrollTop,
       scrolledBy: after.scrollTop - before.scrollTop,
       scrollContainer: after.container === 'window' ? 'window' : describeTarget(after.container),

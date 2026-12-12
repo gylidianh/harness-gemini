@@ -1,8 +1,8 @@
 {
-  "version": "2.1.0",
-  "release": "https://github.com/gylidianh/harness-gemini/releases/tag/v2.1.0",
-  "installerSha256": "ac8b8e90380ecc51ca7fedb9d3986781c8e10fdf74b79b2e0b054db16c07636f",
-  "appArchiveSha256": "e8f8f305ed3f59a3c044b869b6afe65691078d1c29d70ebf6e283df745768154",
+  "version": "2.1.1",
+  "release": "https://github.com/gylidianh/harness-gemini/releases/tag/v2.1.1",
+  "installerSha256": "fca3abb1564b9ef8a3464a0b754e8b3efaf549dbe85d408b51c359a0049bf351",
+  "appArchiveSha256": "681ab4b082f5c65c77fadf43cd71f8ed2ca67d680c19d341a3235ebe086c975b",
   "scope": "Desktop, server, shared modules, complete editable UI, generated assets, remote/relay pages and licenses",
   "excluded": [
     "node_modules",
@@ -45,7 +45,7 @@
     },
     {
       "path": "app/desktop/browser.mjs",
-      "archiveSha256": "dbb3f23b9e8739aa558dba0043f687e99b1039de0f65c052396cf56a0644d301",
+      "archiveSha256": "b72a19a44562f8bf0b328439fce46c66e4aedc592d2748f989805ecacdb01c23",
       "comparison": "byte-identical"
     },
     {
@@ -105,7 +105,7 @@
     },
     {
       "path": "app/desktop/preload.cjs",
-      "archiveSha256": "ca5ea948a2cae954a36547cac5eb0700cf39e931ff4dbcbff70c9423e3439d5f",
+      "archiveSha256": "cce13977630d3c3f142b79efe78b51c89aab3faade87d6f08bd55dc59e7c7698",
       "comparison": "byte-identical"
     },
     {
@@ -665,12 +665,12 @@
     },
     {
       "path": "app/dist/src/app.js",
-      "archiveSha256": "f2790acdb35d20e2a24dae76a7ab86d0c8d79cbd06a0f1e6879a95ae5921bead",
+      "archiveSha256": "9594a1d3c83f0fb0d4b4dc3f60ab2f8c756b3ec814b9355cef6c8b2ccde58bca",
       "comparison": "byte-identical"
     },
     {
       "path": "app/dist/src/browser-panel.js",
-      "archiveSha256": "c21bc49863f4b36cf4559e5e3a9e3beae3485be448a897e2b53a6bfeb75359e6",
+      "archiveSha256": "ac5354a5fb75e69e89128a7eb33929483d83adad2067cb6c5002e2af53624318",
       "comparison": "byte-identical"
     },
     {
@@ -805,8 +805,8 @@
     },
     {
       "path": "app/package.json",
-      "archiveSha256": "5c13cf719b7fd979fb2dd003222bf104394d004c619c3433744eda0f7b6c0e80",
-      "comparison": "semantic metadata match; development scripts retained in source"
+      "archiveSha256": "338e4a4ef66efa6d89ecf65ab764a354fb5bc330a77cdaa9a429259a2f930f5b",
+      "comparison": "semantic-identical (packaging removes development scripts)"
     },
     {
       "path": "app/remote/device-store.mjs",
@@ -825,7 +825,7 @@
     },
     {
       "path": "app/server/app.mjs",
-      "archiveSha256": "44423466986b9e628c7bfb671c297d9649a538860229a8b4736a87a2b4717736",
+      "archiveSha256": "14fd1da4e7f6162ac8b53b60e559c76413771f011c2c8bf789bdae08216e2f60",
       "comparison": "byte-identical"
     },
     {
@@ -840,7 +840,7 @@
     },
     {
       "path": "app/server/browser-bridge.mjs",
-      "archiveSha256": "7a5e496d6a086dcaadc34072c01f8d8468874535226cbb91ce20bace3878cc02",
+      "archiveSha256": "fa842387051a75b8ef44e2ae320b4a0fdc722fe439053679e3a9b1cd892a622f",
       "comparison": "byte-identical"
     },
     {
@@ -1100,7 +1100,7 @@
     },
     {
       "path": "app/server/tools.mjs",
-      "archiveSha256": "6248a9a64b539248c66d06119b25c3b8d7df53651d8c7dc31868966b6c30511f",
+      "archiveSha256": "e2870ce24304f143d5abe5d926436a71c5074ddac8d2ddec46a9598f714393f0",
       "comparison": "byte-identical"
     },
     {
@@ -1140,7 +1140,7 @@
     },
     {
       "path": "app/shared/browser-input.mjs",
-      "archiveSha256": "506c5a98e345a2ef2d8484175894ee42822bd776f3aad4feab8277b1bc21d45d",
+      "archiveSha256": "d84ef0d1d639b476ecd616a1d014a87525e79b0d51a79d2f63b42a014d94cfef",
       "comparison": "byte-identical"
     },
     {
@@ -1192,8 +1192,8 @@
     },
     {
       "path": "app/desktop/browser.mjs",
-      "bytes": 87893,
-      "sha256": "dbb3f23b9e8739aa558dba0043f687e99b1039de0f65c052396cf56a0644d301"
+      "bytes": 91371,
+      "sha256": "b72a19a44562f8bf0b328439fce46c66e4aedc592d2748f989805ecacdb01c23"
     },
     {
       "path": "app/desktop/completion-notifications.mjs",
@@ -1252,8 +1252,8 @@
     },
     {
       "path": "app/desktop/preload.cjs",
-      "bytes": 51260,
-      "sha256": "ca5ea948a2cae954a36547cac5eb0700cf39e931ff4dbcbff70c9423e3439d5f"
+      "bytes": 51977,
+      "sha256": "cce13977630d3c3f142b79efe78b51c89aab3faade87d6f08bd55dc59e7c7698"
     },
     {
       "path": "app/desktop/read-window-affinity.ps1",
@@ -1812,13 +1812,13 @@
     },
     {
       "path": "app/dist/src/app.js",
-      "bytes": 134769,
-      "sha256": "f2790acdb35d20e2a24dae76a7ab86d0c8d79cbd06a0f1e6879a95ae5921bead"
+      "bytes": 135530,
+      "sha256": "9594a1d3c83f0fb0d4b4dc3f60ab2f8c756b3ec814b9355cef6c8b2ccde58bca"
     },
     {
       "path": "app/dist/src/browser-panel.js",
-      "bytes": 73814,
-      "sha256": "c21bc49863f4b36cf4559e5e3a9e3beae3485be448a897e2b53a6bfeb75359e6"
+      "bytes": 75291,
+      "sha256": "ac5354a5fb75e69e89128a7eb33929483d83adad2067cb6c5002e2af53624318"
     },
     {
       "path": "app/dist/src/composer-widgets.js",
@@ -1958,12 +1958,12 @@
     {
       "path": "app/package-lock.json",
       "bytes": 112161,
-      "sha256": "0854af062c495d1dd921075d3e61ce316330dec0641c6fa85cdb336387576622"
+      "sha256": "43d0cc60a3dfe34b10f40ad9dd91555f5b6da77f610cf445bdb027be82799c3b"
     },
     {
       "path": "app/package.json",
-      "bytes": 925,
-      "sha256": "6a7f72f1752b512e1c5456fbe37c9241be52beaa2992e13fab9d97752e4772ef"
+      "bytes": 889,
+      "sha256": "71a0466ee128521c0e4b8a10acb891fc4d054f972f7dd13bcc12d608f524001b"
     },
     {
       "path": "app/remote/device-store.mjs",
@@ -1982,8 +1982,8 @@
     },
     {
       "path": "app/server/app.mjs",
-      "bytes": 202943,
-      "sha256": "44423466986b9e628c7bfb671c297d9649a538860229a8b4736a87a2b4717736"
+      "bytes": 203648,
+      "sha256": "14fd1da4e7f6162ac8b53b60e559c76413771f011c2c8bf789bdae08216e2f60"
     },
     {
       "path": "app/server/assistant-persona.mjs",
@@ -1997,8 +1997,8 @@
     },
     {
       "path": "app/server/browser-bridge.mjs",
-      "bytes": 13015,
-      "sha256": "7a5e496d6a086dcaadc34072c01f8d8468874535226cbb91ce20bace3878cc02"
+      "bytes": 13356,
+      "sha256": "fa842387051a75b8ef44e2ae320b4a0fdc722fe439053679e3a9b1cd892a622f"
     },
     {
       "path": "app/server/computer-use.mjs",
@@ -2257,8 +2257,8 @@
     },
     {
       "path": "app/server/tools.mjs",
-      "bytes": 89092,
-      "sha256": "6248a9a64b539248c66d06119b25c3b8d7df53651d8c7dc31868966b6c30511f"
+      "bytes": 90742,
+      "sha256": "e2870ce24304f143d5abe5d926436a71c5074ddac8d2ddec46a9598f714393f0"
     },
     {
       "path": "app/server/usage-stats.mjs",
@@ -2297,8 +2297,8 @@
     },
     {
       "path": "app/shared/browser-input.mjs",
-      "bytes": 55746,
-      "sha256": "506c5a98e345a2ef2d8484175894ee42822bd776f3aad4feab8277b1bc21d45d"
+      "bytes": 58514,
+      "sha256": "d84ef0d1d639b476ecd616a1d014a87525e79b0d51a79d2f63b42a014d94cfef"
     },
     {
       "path": "app/shared/browser-navigation.mjs",
@@ -2812,13 +2812,13 @@
     },
     {
       "path": "app/ui/src/app.js",
-      "bytes": 134809,
-      "sha256": "c676361a985890067fec1eba6b513633df2b228893b149dd81b59c52f50768ad"
+      "bytes": 135570,
+      "sha256": "49b441ebc90bdb57c69b84e903ebaf48d57d51e9d758dd04f5d0eb9abe0256d1"
     },
     {
       "path": "app/ui/src/browser-panel.js",
-      "bytes": 73814,
-      "sha256": "c21bc49863f4b36cf4559e5e3a9e3beae3485be448a897e2b53a6bfeb75359e6"
+      "bytes": 75291,
+      "sha256": "ac5354a5fb75e69e89128a7eb33929483d83adad2067cb6c5002e2af53624318"
     },
     {
       "path": "app/ui/src/composer-widgets.js",

@@ -1,6 +1,6 @@
 # 源码与开发
 
-对应 Harness Gemini 2.1.0。返回 [项目首页](../README.md)。
+对应 Harness Gemini 2.1.1。返回 [项目首页](../README.md)。
 
 ## 包含哪些内容
 
@@ -17,7 +17,7 @@ tools/           开发启动、校验与打包工具
 tests/           使用独立临时数据的服务测试
 ```
 
-运行模块与已发布的 2.1.0 程序归档逐文件核验一致；package.json 的构建脚本在打包时会被工具剔除，源码保留开发脚本。`SOURCE-MANIFEST.json` 保存发布源码的 SHA-256 与归档比对结果，不包含本机路径；依赖通过锁文件安装，`node_modules` 不入库。
+运行模块与已发布的 2.1.1 程序归档逐文件核验一致；package.json 的构建脚本在打包时会被工具剔除，源码保留开发脚本。`SOURCE-MANIFEST.json` 保存发布源码的 SHA-256 与归档比对结果，不包含本机路径；依赖通过锁文件安装，`node_modules` 不入库。
 
 前端源码在 `app/ui/`：从仓库根目录执行 `npm run build:ui --prefix app` 生成 `app/dist/`。
 
@@ -30,7 +30,7 @@ git clone https://github.com/gylidianh/harness-gemini.git
 cd harness-gemini
 ```
 
-`v1.3.10` 标签在源码上传前已发布，保持原样；已发布的 `v1.4.4` 和本次 `v2.1.0` 标签都指向对应源码。
+`v1.3.10` 标签在源码上传前已发布，保持原样；已发布的 `v1.4.4` 和本次 `v2.1.1` 标签都指向对应源码。
 
 ## 环境与安装
 
@@ -78,7 +78,7 @@ npm test
 ```
 
 - `check` 检查源码中的本机路径、疑似凭据、意外数据文件和 JavaScript 语法。
-- `verify:release` 比对应用文件与 2.1.0 发布源码清单的校验值。代码修改后出现差异是预期结果。
+- `verify:release` 比对应用文件与 2.1.1 发布源码清单的校验值。代码修改后出现差异是预期结果。
 - `test` 启动独立临时服务，验证版本、界面资源、配置掩码和会话创建，不请求外部模型。
 
 可在 Windows 上运行 `npm run smoke:desktop` 做桌面集成自检。结果保存在独立 `.local-data/smoke-*/report.json`。桌宠置顶等检查受桌面环境影响；应查看具体检查结果，不能把部分通过当作全部通过。
@@ -109,7 +109,7 @@ npm run test:chromium
 
 Chromium 测试使用 npm 安装的 Electron，测试窗口均隐藏，使用隔离临时目录；不会加载个人配置。测试产生的报告只在本机保存，不应上传未经脱敏的原始日志。
 
-## 2.1.0 删除回归
+## 2.1.1 删除回归
 
 ```powershell
 npm run test:deletion
@@ -119,3 +119,13 @@ npm run test:deletion:e2e
 删除回归覆盖真实 HTTP/SSE、锁定与置顶保护、共享图片、失败重试、删除队列、分叉、快照生命周期和前端断流。E2E 使用完整 App 与本机 Edge/Chrome、独立临时数据及原生浏览器鼠标输入，要求最终结果、模态退出及磁盘清理同时成立。可通过 `CHROMIUM_PATH` 指定浏览器、`APP_ROOT` 指定应用根目录。
 
 测试报告包含本机路径，只留在本地，不随源码发布。临时测试性能不代表所有真实目录，长时间无进度不能视为成功。
+
+## 2.1.1 后台浏览器回归
+
+```powershell
+node tests/browser-background-ui.mjs
+npm run test:browser
+npm run test:chromium
+```
+
+真实 Electron 回归包含后台输入、滚动、拖拽、陈旧 ref、遮挡、文档切换、并发快照、密码屏蔽及取消输入释放。测试使用独立隐藏窗口，不代表所有真实桌面前后台状态均已覆盖。

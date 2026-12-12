@@ -1,6 +1,6 @@
 # 使用指南
 
-适用于 Harness Gemini 2.1.0。返回 [项目首页](../README.md) · [常见问题](faq.md)
+适用于 Harness Gemini 2.1.1。返回 [项目首页](../README.md) · [常见问题](faq.md)
 
 ## 安装与升级
 
@@ -12,18 +12,18 @@
 
 ### 校验安装包
 
-2.1.0 文件名：`Harness-Gemini-2.1.0-win-x64.exe`。
+2.1.1 文件名：`Harness-Gemini-2.1.1-win-x64.exe`。
 
 在文件所在目录打开 PowerShell，执行：
 
 ```powershell
-Get-FileHash .\Harness-Gemini-2.1.0-win-x64.exe -Algorithm SHA256
+Get-FileHash .\Harness-Gemini-2.1.1-win-x64.exe -Algorithm SHA256
 ```
 
-2.1.0 的 SHA-256 为：
+2.1.1 的 SHA-256 为：
 
 ```text
-ac8b8e90380ecc51ca7fedb9d3986781c8e10fdf74b79b2e0b054db16c07636f
+fca3abb1564b9ef8a3464a0b754e8b3efaf549dbe85d408b51c359a0049bf351
 ```
 
 其他版本请使用对应 Release 附带的 `SHA256SUMS.txt`，不要混用不同版本的校验值。
@@ -77,6 +77,8 @@ ac8b8e90380ecc51ca7fedb9d3986781c8e10fdf74b79b2e0b054db16c07636f
 ## 工作空间与浏览器
 
 右侧工作空间每次启动默认收起，点击顶部面板按钮展开。面板包含图片产物、子代理和工作区内容；也可以切换到内置浏览器。
+
+2.1.1 中，网页读取、输入、滚动和拖拽可在面板折叠或应用隐藏时后台运行，不会自动展开或恢复窗口。仅在需要查看页面时显式打开浏览器面板。隐藏状态下截图可能无法捕获绘制表面，失败会明确提示，不以重新加载页面代替。
 
 左下角的工作目录入口可查看当前工作区。新会话默认在工作目录根下的 `sessions` 子目录中独立工作，实际路径以界面显示为准。
 

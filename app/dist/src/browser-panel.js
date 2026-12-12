@@ -632,7 +632,8 @@ export function useBrowserBridge(onOpenRequested) {
       return wrapped;
     }, [desktopBrowser]) || fallbackRef.current;
 
-  const lastOpenRequestedRef = React.useRef(0);
+  // The initial/cached state is a baseline, not a new request to open the panel.
+  const lastOpenRequestedRef = React.useRef(null);
 
   React.useEffect(() => {
     if (!bridge) return;
@@ -646,12 +647,14 @@ export function useBrowserBridge(onOpenRequested) {
       } else {
         setState(merged);
       }
-      if (
-        Number.isFinite(incoming.openRequested) &&
-        incoming.openRequested > lastOpenRequestedRef.current
-      ) {
-        lastOpenRequestedRef.current = incoming.openRequested;
-        onOpenRequested();
+      if (Number.isFinite(incoming.openRequested)) {
+        if (lastOpenRequestedRef.current === null) {
+          lastOpenRequestedRef.current = incoming.openRequested;
+        } else if (incoming.openRequested > lastOpenRequestedRef.current) {
+          lastOpenRequestedRef.current = incoming.openRequested;
+          onOpenRequested();
+        }
+        // Ignore older getState replies so they cannot replay an already handled open request.
       }
     };
 
@@ -1493,6 +1496,7 @@ export function BrowserPanel({
       return;
     }
     let rafId;
+    let syncTimer;
     let active = true;
     let lastSentJson = '';
     let lastSendPromise = Promise.resolve(null);
@@ -1521,6 +1525,8 @@ export function BrowserPanel({
         height: Math.max(0, Math.min(frameRect.bottom, clipRect.y + clipRect.height) - interY),
       };
 
+      // This reports real panel visibility only. A hidden host is not an automation failure:
+      // the desktop bridge independently maintains the active guest's full input viewport.
       const visible = Boolean(
         stateRef.current.url && !stateRef.current.error &&
           !blocked &&
@@ -1529,13 +1535,14 @@ export function BrowserPanel({
           !isOccludedByOverlay(intersection),
       );
 
+      // display:none yields zero DOM bounds. Keep the last measured layout for the host's
+      // background viewport rather than replacing it with a collapsed panel's zero size.
+      const measuredLayout = frameRect.width > 0 && frameRect.height > 0
+        ? { x: frameRect.x, y: frameRect.y, width: frameRect.width, height: frameRect.height, clip: clipRect }
+        : lastViewportSentRef.current || { x: 0, y: 0, width: 0, height: 0, clip: clipRect };
       const payload = {
-        x: frameRect.x,
-        y: frameRect.y,
-        width: frameRect.width,
-        height: frameRect.height,
+        ...measuredLayout,
         visible,
-        clip: clipRect,
         emulation: isResponsive ? { ...presentationRef.current.viewport } : null,
       };
 
@@ -1551,9 +1558,22 @@ export function BrowserPanel({
       return lastSendPromise;
     };
 
-    const scheduleSync = () => {
+    const cancelScheduledSync = () => {
       cancelAnimationFrame(rafId);
-      if (active) rafId = requestAnimationFrame(() => { void syncViewport(); });
+      clearTimeout(syncTimer);
+    };
+
+    const scheduleSync = () => {
+      cancelScheduledSync();
+      if (!active) return;
+      const send = () => {
+        cancelScheduledSync();
+        void syncViewport();
+      };
+      // rAF may stop when Electron is hidden/minimized. IPC must still receive visibility
+      // and layout updates; it must not wait for the user to restore the window.
+      if (!document.hidden) rafId = requestAnimationFrame(send);
+      syncTimer = setTimeout(send, document.hidden ? 0 : 60);
     };
 
     const forceResync = () => {
@@ -1572,6 +1592,8 @@ export function BrowserPanel({
         try { await bridge.completeCanvasReveal?.(request.id); } catch { /* Host may be closing. */ }
       };
       task.complete = complete;
+      // Canvas scrolling is presentation-only. If the panel is hidden, release the reveal
+      // nonce immediately; background input must not depend on foreground DOM layout.
       const current = () => active && !task.cancelled && Date.now() < task.deadline
         && !blocked && !document.hidden && stateRef.current.activeTabId === request.tabId
         && Boolean(stateRef.current.url && !stateRef.current.error)
@@ -1610,7 +1632,7 @@ export function BrowserPanel({
           await bounded(layoutFrame());
         }
         if (!current()) return;
-        cancelAnimationFrame(rafId);
+        cancelScheduledSync();
         const applied = await bounded(syncViewport(true));
         if (!applied?.visible || !current()) return;
         const g = geometry();
@@ -1651,7 +1673,7 @@ export function BrowserPanel({
         void task.complete();
       }
       revealTasks.clear();
-      cancelAnimationFrame(rafId);
+      cancelScheduledSync();
       resizeObserver.disconnect();
       mutationObserver.disconnect();
       canvasEl.removeEventListener('scroll', scheduleSync);

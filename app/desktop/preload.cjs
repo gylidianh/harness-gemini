@@ -67,6 +67,14 @@ function browserTabs(payload) {
   return Object.freeze(tabs);
 }
 
+/** Visibility is host-reported display state, never a condition for invoking browser IPC. */
+function browserPanelStatus(payload) {
+  return {
+    ...(typeof payload?.visible === 'boolean' ? { visible: payload.visible } : {}),
+    ...(typeof payload?.hiddenReason === 'string' ? { hiddenReason: payload.hiddenReason.slice(0, 200) } : {}),
+  };
+}
+
 function browserState(payload) {
   if (!payload || typeof payload.url !== 'string' || payload.url.length > 4_096
     || typeof payload.title !== 'string' || payload.title.length > 512
@@ -84,6 +92,7 @@ function browserState(payload) {
     url: payload.url, title: payload.title, loading: payload.loading,
     canGoBack: payload.canGoBack, canGoForward: payload.canGoForward,
     error: payload.error, openRequested: payload.openRequested,
+    ...browserPanelStatus(payload),
     desktopZoomFactor: payload.desktopZoomFactor,
     presentation: Object.freeze({ mode: payload.presentation.mode, zoom: payload.presentation.zoom, viewport: Object.freeze({ width: payload.presentation.viewport.width, height: payload.presentation.viewport.height }) }),
     tabs, activeTabId: payload.activeTabId,
@@ -112,6 +121,7 @@ function pageContent(payload) {
   }
   return Object.freeze({
     url: payload.url, title: payload.title, text: payload.text, truncated: payload.truncated, error: payload.error,
+    ...browserPanelStatus(payload),
     links: Object.freeze(payload.links.map(link => Object.freeze({ text: link.text, url: link.url }))),
   });
 }
@@ -136,6 +146,7 @@ function screenshotResult(payload) {
       bytes: Number.isInteger(result.bytes) ? result.bytes : 0,
       mime: 'image/png',
       fullPage: result.fullPage === true,
+      ...browserPanelStatus(result),
     }),
   });
 }
@@ -194,7 +205,7 @@ function snapshotResult(payload) {
     }));
   }
   return Object.freeze({
-    extra: jsonCopy({ scroll: payload.scroll ?? null, modal: payload.modal ?? null, pendingInputs: payload.pendingInputs ?? [], visible: payload.visible === true, hiddenReason: typeof payload.hiddenReason === 'string' ? payload.hiddenReason.slice(0, 200) : '' }),
+    extra: jsonCopy({ scroll: payload.scroll ?? null, modal: payload.modal ?? null, pendingInputs: payload.pendingInputs ?? [], ...browserPanelStatus(payload) }),
     url: payload.url, title: payload.title, truncated: payload.truncated, error: payload.error,
     viewport: Object.freeze({ width: viewport.width, height: viewport.height, scrollX: viewport.scrollX, scrollY: viewport.scrollY, scrollWidth: viewport.scrollWidth, scrollHeight: viewport.scrollHeight, visibleRect: Object.freeze({ x: visibleRect.x, y: visibleRect.y, width: visibleRect.width, height: visibleRect.height }) }),
     elements: Object.freeze(elements),
@@ -762,6 +773,7 @@ contextBridge.exposeInMainWorld('harnessDesktop', Object.freeze({
       return Object.freeze({
         ok: true,
         result: Object.freeze({
+          ...browserPanelStatus(result),
           action: typeof result.action === 'string' ? result.action.slice(0, 20) : '',
           url: typeof result.url === 'string' ? result.url.slice(0, 4_096) : '',
           target: result.target && typeof result.target === 'object' ? Object.freeze({ role: String(result.target.role ?? '').slice(0, 40), name: String(result.target.name ?? '').slice(0, 120) }) : null,
@@ -775,15 +787,16 @@ contextBridge.exposeInMainWorld('harnessDesktop', Object.freeze({
           scrollY: Number.isInteger(result.scrollY) ? result.scrollY : null,
           scrollHeight: Number.isInteger(result.scrollHeight) ? result.scrollHeight : null,
           extra: jsonCopy({
-            ref: result.ref, focusedElement: result.focusedElement ?? null, hitVerified: result.hitVerified === true,
+            dispatched: result.dispatched, pageChanged: result.pageChanged, needsVerification: result.needsVerification, submissionAttempted: result.submissionAttempted, inputTarget: result.inputTarget, ref: result.ref, focusedElement: result.focusedElement ?? null, hitVerified: result.hitVerified === true,
             valueAfter: result.valueAfter, valueMatches: result.valueMatches, valueHidden: result.valueHidden === true,
-            scrollBefore: result.scrollBefore, scrolledBy: result.scrolledBy, scrollContainer: result.scrollContainer,
+            scrollBefore: result.scrollBefore, scrolledBy: result.scrolledBy, scrollContainer: result.scrollContainer, scrollMethod: result.scrollMethod,
             atTop: result.atTop, atBottom: result.atBottom, pendingInputs: result.pendingInputs ?? [],
             target: result.target ?? null,
           }),
         }),
       });
     }),
+    // Only explicit display requests use this feedback API; automation invokes IPC directly.
     visibility: timeoutMs => ipcRenderer.invoke(BROWSER_COMMAND_CHANNEL, 'visibility', Number.isFinite(timeoutMs) ? timeoutMs : 4000).then(payload => Object.freeze({
       visible: payload?.visible === true,
       hiddenReason: typeof payload?.hiddenReason === 'string' ? payload.hiddenReason.slice(0, 200) : '',
