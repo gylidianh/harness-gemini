@@ -77,6 +77,10 @@
   box-shadow: none;
 }
 
+.app-shell .composer-toolbar .permission-trigger > svg {
+  flex: 0 0 auto;
+}
+
 .app-shell .composer-toolbar .send-button,
 .app-shell .composer-toolbar .stop-button {
   width: 36px;
@@ -262,6 +266,17 @@
   .app-shell .composer-toolbar .permission-trigger > span,
   .app-shell .composer-toolbar .permission-trigger > svg:last-child {
     display: none;
+  }
+  .app-shell .composer-toolbar .permission-trigger.permission-locked::after {
+    content: "";
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--green);
+    box-shadow: 0 0 0 1.5px var(--surface);
   }
   .app-shell .composer-toolbar .reasoning-label-full {
     display: none;

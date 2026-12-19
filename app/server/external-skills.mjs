@@ -366,9 +366,11 @@ export class ExternalSkillRegistry {
   }
 
   /** Function tools for one request; chat mode is offered only read-only skills. */
-  tools({ readOnlyOnly = false } = {}) {
+  tools({ readOnlyOnly = false, localReadOnlyOnly = false } = {}) {
     return [...this.skills.values()]
-      .filter(skill => this.isEnabled(skill) && (!readOnlyOnly || skill.readOnly))
+      .filter(skill => this.isEnabled(skill)
+        && (!readOnlyOnly || skill.readOnly)
+        && (!localReadOnlyOnly || skill.transport === 'mcp' || skill.readOnly))
       .map(externalToolDefinition);
   }
 

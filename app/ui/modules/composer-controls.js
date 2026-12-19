@@ -39,7 +39,7 @@ export function permissionMenuPosition(trigger, container, viewportWidth, viewpo
     width: `${width}px`, left: `${left - container.left}px`, right: 'auto',
     top: upward ? 'auto' : `${trigger.bottom + gap - container.top}px`,
     bottom: upward ? `${container.bottom - trigger.top + gap}px` : 'auto',
-    maxHeight: `${Math.max(0, Math.min(420, upward ? above : below))}px`,
+    maxHeight: `${Math.max(0, Math.min(480, upward ? above : below))}px`,
   };
 }
 

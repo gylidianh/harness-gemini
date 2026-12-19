@@ -42,8 +42,8 @@ const keyFor = (workspace, args) => createHash('sha256').update(JSON.stringify([
 ])).digest('hex');
 
 export class PdfPipeline {
-  constructor({ workspace, externalSkills, signal, toolImages, approvalMode = 'ask' }) {
-    Object.assign(this, { workspace, externalSkills, signal, toolImages, approvalMode });
+  constructor({ workspace, externalSkills, signal, toolImages, approvalMode = 'ask', workspaceEditOnly = false }) {
+    Object.assign(this, { workspace, externalSkills, signal, toolImages, approvalMode, workspaceEditOnly: workspaceEditOnly === true });
     this.progress = new PdfProgress({ workspace });
     this.tasks = new Set();
     this.textKeys = new Set();
@@ -157,7 +157,7 @@ export class PdfPipeline {
     // In 请求批准 mode the user approved one batch, not the ones after it.
     try {
       validateExternalArgs(skill, next);
-      const plan = await planToolExecution('ext_read_pdf', next, { workspace: this.workspace, approvalMode: this.approvalMode, externalSkills: this.externalSkills });
+      const plan = await planToolExecution('ext_read_pdf', next, { workspace: this.workspace, approvalMode: this.approvalMode, workspaceEditOnly: this.workspaceEditOnly, externalSkills: this.externalSkills });
       if (plan?.requiresApproval !== false) return;
     } catch { return; }
     if (this.signal?.aborted || prefetches.has(key) || this.tasks.size) return;

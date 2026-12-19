@@ -46,6 +46,7 @@ import {
   MAX_CONTEXT_WINDOW,
   MIN_CONTEXT_WINDOW,
   REASONING_LEVELS,
+  WorkspaceLockIcon,
   createSettingsDraft,
   getConfiguredModes,
   getReasoningLevelMeta,
@@ -299,6 +300,7 @@ export function SettingsDrawer({
     completionNotification: draft.completionNotification,
     autoCompact: draft.autoCompact,
     fileChangesEnabled: draft.fileChangesEnabled,
+    workspaceEditOnly: draft.workspaceEditOnly,
     globalProxyUrl: draft.globalProxyUrl,
   });
   const soundBusyRef = React.useRef(false);
@@ -354,6 +356,7 @@ export function SettingsDrawer({
     draft.completionNotification !== savedGlobalsRef.current.completionNotification ||
     draft.autoCompact !== savedGlobalsRef.current.autoCompact ||
     draft.fileChangesEnabled !== savedGlobalsRef.current.fileChangesEnabled ||
+    draft.workspaceEditOnly !== savedGlobalsRef.current.workspaceEditOnly ||
     draft.globalProxyUrl !== savedGlobalsRef.current.globalProxyUrl;
 
   const showNotifUnpermittedHint =
@@ -715,6 +718,7 @@ export function SettingsDrawer({
         completionNotification: draft.completionNotification,
         autoCompact: draft.autoCompact,
         fileChangesEnabled: draft.fileChangesEnabled,
+        workspaceEditOnly: draft.workspaceEditOnly === true,
         globalProxyUrl: draft.globalProxyUrl.trim(),
       };
 
@@ -733,6 +737,7 @@ export function SettingsDrawer({
         completionNotification: refreshedDraft.completionNotification,
         autoCompact: refreshedDraft.autoCompact,
         fileChangesEnabled: refreshedDraft.fileChangesEnabled,
+        workspaceEditOnly: refreshedDraft.workspaceEditOnly,
         globalProxyUrl: refreshedDraft.globalProxyUrl,
       };
       for (const p of refreshedDraft.profiles) {
@@ -1240,6 +1245,88 @@ export function SettingsDrawer({
                     }),
                   ],
                 }),
+                jsxs('fieldset', {
+                  className: 'compaction-settings workspace-edit-settings',
+                  children: [
+                    jsx('legend', { children: '编辑权限边界' }),
+                    jsxs('label', {
+                      className: `workspace-guard-card${draft.workspaceEditOnly ? ' is-active' : ''}`,
+                      children: [
+                        jsx('span', {
+                          className: 'workspace-guard-icon',
+                          children: jsx(WorkspaceLockIcon, { size: 17 }),
+                        }),
+                        jsxs('span', {
+                          className: 'workspace-guard-copy',
+                          children: [
+                            jsxs('span', {
+                              className: 'workspace-guard-title',
+                              children: [
+                                jsx('strong', { children: '仅在工作区编辑文件' }),
+                                jsx('em', {
+                                  className: `workspace-guard-pill${draft.workspaceEditOnly ? ' is-locked' : ''}`,
+                                  children: draft.workspaceEditOnly ? '已开启' : '未开启',
+                                }),
+                              ],
+                            }),
+                            jsx('small', {
+                              children:
+                                '严格禁止在当前会话工作目录之外创建、修改、覆盖或下载文件；仍可读取外部目录、复制到工作区或上传，即使在「完全访问权限」下依然强制生效。',
+                            }),
+                          ],
+                        }),
+                        jsxs('span', {
+                          className: 'workspace-guard-switch',
+                          children: [
+                            jsx('input', {
+                              type: 'checkbox',
+                              role: 'switch',
+                              'aria-label': '仅在工作区编辑文件',
+                              checked: draft.workspaceEditOnly === true,
+                              disabled: saving,
+                              onChange: (ev) =>
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  workspaceEditOnly: ev.target.checked,
+                                })),
+                            }),
+                            jsx('span', { className: 'workspace-guard-slider', 'aria-hidden': 'true' }),
+                          ],
+                        }),
+                      ],
+                    }),
+                    jsxs('div', {
+                      className: 'workspace-guard-rules',
+                      children: [
+                        jsxs('div', {
+                          className: 'workspace-guard-rule is-allow',
+                          children: [
+                            jsx('strong', { children: '允许' }),
+                            jsx('span', {
+                              children:
+                                '工作目录内 write_file / download_file；读取外部目录、copy_to_workspace、upload_file / scp_upload 与远程 HTTP MCP',
+                            }),
+                          ],
+                        }),
+                        jsxs('div', {
+                          className: 'workspace-guard-rule is-block',
+                          children: [
+                            jsx('strong', { children: '禁止' }),
+                            jsx('span', {
+                              children:
+                                '外部路径及符号链接写入/下载、run_command、computer_act、非只读本地脚本与 stdio MCP、外部文件撤回',
+                            }),
+                          ],
+                        }),
+                      ],
+                    }),
+                    jsx('p', {
+                      className: 'completion-note',
+                      children:
+                        '修改保存后从下一条消息生效；子代理、团队成员与文件改动撤回会同步继承此限制。',
+                    }),
+                  ],
+                }),
                 jsx(GlobalProxyField, {
                   value: draft.globalProxyUrl,
                   disabled: saving,
@@ -1558,10 +1645,10 @@ export function SettingsDrawer({
                     })
                   : hasGlobalChanges
                     ? jsx('span', {
-                        children: '有未保存的任务提醒、压缩或文件改动设置更改',
+                        children: '有未保存的编辑边界、任务提醒、压缩或文件改动设置更改',
                       })
                     : jsx('span', {
-                        children: '工作目录、工具轮次、任务提醒、压缩与文件改动设置为全局设置',
+                        children: '工作目录、编辑边界、工具轮次、任务提醒、压缩与文件改动设置为全局设置',
                       }),
             }),
             jsxs('div', {

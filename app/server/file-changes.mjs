@@ -14,7 +14,7 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import path from 'node:path';
 import { removeTree } from './deletion.mjs';
-import { atomicWrite, HttpError, samePath } from './util.mjs';
+import { atomicWrite, HttpError, inside, samePath } from './util.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** A file above this size is still tracked (hash and size), but its content is not kept. */
@@ -476,13 +476,25 @@ export class FileChangeStore {
    * `force` is set, a file that changed since — by the user, a command or a later turn — is left
    * alone and reported as a conflict, so a revert never silently destroys newer work.
    */
-  async applyFile(sessionId, entry, action, force) {
+  async applyFile(sessionId, entry, action, force, allowedRoot = null) {
     const toBefore = action === 'revert';
     if (toBefore ? entry.state === 'reverted' : entry.state !== 'reverted') return { status: 'skipped' };
     const info = this.describeFile(entry);
     if (toBefore && !info.canRevert) return { status: 'unavailable', reason: info.reason };
     if (!toBefore && !info.canReapply) return { status: 'unavailable', reason: '改动后的文件超过 32 MB，没有保存快照，无法恢复。' };
+    if (allowedRoot) {
+      const canonicalRoot = await fs.realpath(allowedRoot);
+      if (!inside(canonicalRoot, path.resolve(entry.path))) {
+        return { status: 'unavailable', reason: '已开启「仅在工作区编辑文件」，无权限撤回或恢复工作目录之外的文件。' };
+      }
+    }
     await this.safeTarget(entry);
+    if (allowedRoot) {
+      const canonicalRoot = await fs.realpath(allowedRoot);
+      if (!inside(canonicalRoot, path.resolve(entry.path))) {
+        return { status: 'unavailable', reason: '已开启「仅在工作区编辑文件」，无权限撤回或恢复工作目录之外的文件。' };
+      }
+    }
     const current = await hashFile(entry.path);
     const expected = toBefore ? entry.after : entry.before;
     const expectedSha = expected?.sha ?? null;
@@ -505,7 +517,7 @@ export class FileChangeStore {
     return { status: 'done' };
   }
 
-  async apply(sessionId, turnId, { action = 'revert', paths = null, force = false } = {}) {
+  async apply(sessionId, turnId, { action = 'revert', paths = null, force = false, allowedRoot = null } = {}) {
     if (!['revert', 'reapply'].includes(action)) throw new HttpError(400, '未知的操作。');
     if (paths !== null && (!Array.isArray(paths) || paths.length > 500 || paths.some(item => typeof item !== 'string'))) throw new HttpError(400, 'paths 必须是文件路径列表。');
     return this.enqueue(sessionId, async () => {
@@ -517,7 +529,7 @@ export class FileChangeStore {
       const done = []; const conflicts = []; const failed = []; const unavailable = [];
       for (const entry of entries) {
         try {
-          const result = await this.applyFile(sessionId, entry, action, force === true);
+          const result = await this.applyFile(sessionId, entry, action, force === true, allowedRoot);
           if (result.status === 'done') done.push(entry.relative);
           else if (result.status === 'conflict') conflicts.push({ path: entry.path, relative: entry.relative, reason: result.reason });
           else if (result.status === 'unavailable') unavailable.push({ path: entry.path, relative: entry.relative, reason: result.reason });

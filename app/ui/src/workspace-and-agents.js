@@ -33,6 +33,7 @@ import {
   normalizeWorkspaceFileInfo,
 } from './api.js';
 import { SubagentCard } from './markdown-and-tools.js';
+import { WorkspaceLockIcon } from './model-utils.js';
 
 export const NATIVE_OPEN_OPTIONS = [
   {
@@ -798,7 +799,7 @@ function WorkspaceEntryIcon({ entry }) {
   return jsx(File, { size: 16 });
 }
 
-export function WorkspacePanel({ workspace, sessionId, revision, onToast }) {
+export function WorkspacePanel({ workspace, sessionId, revision, workspaceEditOnly = false, onToast }) {
   const [listing, setListing] = React.useState(null);
   const [currentPath, setCurrentPath] = React.useState('');
   const [loading, setLoading] = React.useState(true);
@@ -942,6 +943,17 @@ export function WorkspacePanel({ workspace, sessionId, revision, onToast }) {
         title: displayPath,
         children: displayPath || '尚未设置工作目录',
       }),
+      workspaceEditOnly &&
+        jsxs('div', {
+          className: 'workspace-lock-banner',
+          role: 'status',
+          title: '已开启「仅在工作区编辑文件」：禁止编辑或下载到当前工作目录之外',
+          children: [
+            jsx(WorkspaceLockIcon, { size: 12, strokeWidth: 2 }),
+            jsx('span', { children: '仅允许在此工作目录内编辑' }),
+            jsx('em', { children: '已锁定' }),
+          ],
+        }),
       loading && !listing
         ? jsxs('div', {
             className: 'panel-loading',

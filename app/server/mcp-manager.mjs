@@ -1496,10 +1496,11 @@ export class McpManager {
     };
   }
 
-  tools({ readOnlyOnly = false } = {}) {
+  tools({ readOnlyOnly = false, localReadOnlyOnly = false } = {}) {
     const out = [];
     for (const { exposedName, server, tool } of this.toolIndex.values()) {
       if (readOnlyOnly && !tool.readOnly) continue;
+      if (localReadOnlyOnly && server.transport === 'stdio' && !tool.readOnly) continue;
       const transportTag = server.transport === 'stdio' ? '本地 stdio' : 'HTTP';
       out.push({
         type: 'function',
@@ -1778,7 +1779,7 @@ export class McpManager {
     return { imported: touchedIds.length, ...this.listPublic() };
   }
 
-  async planExecution(exposedName, args, { workspace, approvalMode = 'ask' } = {}) {
+  async planExecution(exposedName, args, { workspace, approvalMode = 'ask', workspaceEditOnly = false } = {}) {
     const entry = this.getTool(exposedName);
     if (!entry) throw new HttpError(404, `MCP 工具 ${String(exposedName).slice(0, 80)} 不存在或所属服务已停用。`);
     if (args !== undefined && !isObject(args)) throw new HttpError(400, 'MCP 工具参数必须是 JSON 对象。');
@@ -1787,6 +1788,9 @@ export class McpManager {
 
     const root = await fs.realpath(workspace);
     const { server, tool } = entry;
+    if (workspaceEditOnly === true && server.transport === 'stdio' && !tool.readOnly) {
+      throw new HttpError(403, `已开启「仅在工作区编辑文件」：为防止本地 MCP 进程修改工作目录之外的文件，已禁止调用非只读的本地 stdio MCP 工具「${server.name} / ${tool.name}」。`);
+    }
     if (server.preset === 'hsciq' && tool.name === 'create_guilei_form' && args?.imagePaths !== undefined) {
       if (args.images !== undefined) throw new HttpError(400, 'imagePaths 与 images 不能同时传入。');
       if (!Array.isArray(args.imagePaths) || args.imagePaths.length < 1 || args.imagePaths.length > 3) {
@@ -1798,7 +1802,7 @@ export class McpManager {
       }
     }
 
-    const access = { allowExternal: false, expectedPath: root };
+    const access = { allowExternal: false, expectedPath: root, ...(workspaceEditOnly === true ? { workspaceEditOnly: true } : {}) };
     const mcpSummary = this.approvalSummary(exposedName, args);
     if (approvalMode === 'full') {
       return { requiresApproval: false, reason: '完全访问权限允许调用已启用的 MCP 工具。', access, mcpSummary };
@@ -1825,7 +1829,7 @@ export class McpManager {
     return `将调用 MCP 服务「${entry.server.name}」[${transportLabel}] 的工具 ${entry.tool.name}，参数：${preview}`;
   }
 
-  async executeTool(exposedName, args = {}, { workspace, signal } = {}) {
+  async executeTool(exposedName, args = {}, { workspace, signal, workspaceEditOnly = false } = {}) {
     checkAbort(signal);
     const entry = this.getTool(exposedName);
     if (!entry) throw new HttpError(404, `MCP 工具 ${String(exposedName).slice(0, 80)} 不存在或已停用。`);
@@ -1833,6 +1837,9 @@ export class McpManager {
     if (JSON.stringify(args).length > MAX_MCP_ARGS_CHARS) throw new HttpError(400, 'MCP 工具参数超过 5 MiB 上限。');
 
     const { server, tool } = entry;
+    if (workspaceEditOnly === true && server.transport === 'stdio' && !tool.readOnly) {
+      throw new HttpError(403, `已开启「仅在工作区编辑文件」：为防止本地 MCP 进程修改工作目录之外的文件，已禁止调用非只读的本地 stdio MCP 工具「${server.name} / ${tool.name}」。`);
+    }
     if (server.preset === 'hsciq' && server.readOnly && !HSCI_READ_TOOLS.has(tool.name)) {
       throw new HttpError(403, '此 HSCIQ 连接处于只读模式，仅允许官方只读查询工具。');
     }

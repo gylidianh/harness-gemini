@@ -216,6 +216,7 @@ function persistedSettings(settings) {
     completionSound: settings.completionSound, completionNotification: settings.completionNotification,
     autoCompact: settings.autoCompact,
     fileChangesEnabled: settings.fileChangesEnabled ?? true,
+    workspaceEditOnly: settings.workspaceEditOnly === true,
     computerUseEnabled: settings.computerUseEnabled === true,
     globalProxyUrl: settings.globalProxyUrl ?? '',
     skin: settings.skin ?? 'classic',
@@ -317,6 +318,7 @@ export function publicSettings(settings) {
     completionSound: settings.completionSound ?? true, completionNotification: settings.completionNotification ?? true,
     autoCompact: settings.autoCompact ?? true,
     fileChangesEnabled: settings.fileChangesEnabled ?? true,
+    workspaceEditOnly: settings.workspaceEditOnly === true,
     computerUseEnabled: settings.computerUseEnabled === true,
     globalProxyUrl: settings.globalProxyUrl ?? '',
     skin: SKINS.has(settings.skin) ? settings.skin : 'classic',
@@ -332,6 +334,7 @@ export function resolveConnectionSettings(settings, requestedProfileId) {
     ...connectionFields(selected), workspace: settings.workspace, maxToolRounds: settings.maxToolRounds,
     approvalMode: settings.approvalMode ?? 'ask', autoCompact: settings.autoCompact ?? true,
     fileChangesEnabled: settings.fileChangesEnabled ?? true,
+    workspaceEditOnly: settings.workspaceEditOnly === true,
     // Desktop control belongs to this machine, not to a connection. Every run reads it from the
     // same snapshot, so a later settings change cannot widen what a live run may do.
     computerUseEnabled: settings.computerUseEnabled === true,
@@ -375,7 +378,7 @@ export class Store {
     this.unreadableKeys = new Map();
     await Promise.all([this.dataDir, this.sessionDir, this.deletedDir, this.artifactDir, this.defaultWorkspace].map(directory => fs.mkdir(directory, { recursive: true, mode: 0o700 })));
     const defaultProfile = { id: randomUUID(), name: '默认连接', protocol: 'chat', baseUrl: '', chatModel: '', agentModel: '', imageModel: '', contextWindow: DEFAULT_CONTEXT_WINDOW, reasoningEffort: '', headers: [], extraBody: '', proxyMode: 'global', proxyUrl: '', maxConcurrency: 0, maxRpm: 0, apiKey: '' };
-    const initial = activateProfile({ profiles: [defaultProfile], activeProfileId: defaultProfile.id, workspace: this.defaultWorkspace, maxToolRounds: 0, approvalMode: 'ask', completionSound: true, completionNotification: true, autoCompact: true, fileChangesEnabled: true, computerUseEnabled: false, globalProxyUrl: '' });
+    const initial = activateProfile({ profiles: [defaultProfile], activeProfileId: defaultProfile.id, workspace: this.defaultWorkspace, maxToolRounds: 0, approvalMode: 'ask', completionSound: true, completionNotification: true, autoCompact: true, fileChangesEnabled: true, workspaceEditOnly: false, computerUseEnabled: false, globalProxyUrl: '' });
     const { saved, recovered } = await this.loadSavedSettings();
     // 1.3.3: the stored (sealed) form is never validated as if it were the key itself. A sealed key
     // is longer than the key, so a key saved near the length limit used to stop the next start-up.
@@ -642,6 +645,7 @@ export class Store {
       completionSound: previous.completionSound ?? true, completionNotification: previous.completionNotification ?? true,
       autoCompact: previous.autoCompact ?? true,
       fileChangesEnabled: previous.fileChangesEnabled ?? true,
+      workspaceEditOnly: previous.workspaceEditOnly === true,
       computerUseEnabled: previous.computerUseEnabled === true,
       globalProxyUrl: previous.globalProxyUrl ?? '',
       skin: SKINS.has(previous.skin) ? previous.skin : 'classic',
@@ -698,6 +702,10 @@ export class Store {
     if ('fileChanges' in update && !('fileChangesEnabled' in update)) {
       if (typeof update.fileChanges !== 'boolean') throw new HttpError(400, 'fileChanges 必须是布尔值。');
       next.fileChangesEnabled = update.fileChanges;
+    }
+    if ('workspaceEditOnly' in update) {
+      if (typeof update.workspaceEditOnly !== 'boolean') throw new HttpError(400, 'workspaceEditOnly 必须是布尔值。');
+      next.workspaceEditOnly = update.workspaceEditOnly;
     }
     if ('computerUseEnabled' in update) {
       if (typeof update.computerUseEnabled !== 'boolean') throw new HttpError(400, 'computerUseEnabled 必须是布尔值。');

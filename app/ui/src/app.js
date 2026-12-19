@@ -2317,6 +2317,17 @@ export function App() {
         const permLabel =
           PERMISSION_MODES.find((m) => m.id === nextSettings.approvalMode)?.label || '请求批准';
         showToast(hasAnyRunning ? '操作权限已切换，从下一条请求生效' : `已切换为${permLabel}`);
+      } else if (kind === 'workspaceEditOnly') {
+        const enabled = nextSettings.workspaceEditOnly === true;
+        showToast(
+          enabled
+            ? hasAnyRunning
+              ? '已开启「仅在工作区编辑文件」，从下一条请求生效'
+              : '已开启「仅在工作区编辑文件」'
+            : hasAnyRunning
+              ? '已关闭「仅在工作区编辑文件」，从下一条请求生效'
+              : '已关闭「仅在工作区编辑文件」',
+        );
       }
       return true;
     } catch (err) {
@@ -2332,6 +2343,13 @@ export function App() {
     !PERMISSION_MODES.some((m) => m.id === nextMode) || nextMode === currentPermissionMode
       ? Promise.resolve(false)
       : saveQuickSettingsPatch({ approvalMode: nextMode }, 'permission');
+
+  const handleToggleWorkspaceEditOnly = (nextEnabled) => {
+    const enabled = nextEnabled === true;
+    return enabled === (settings?.workspaceEditOnly === true)
+      ? Promise.resolve(false)
+      : saveQuickSettingsPatch({ workspaceEditOnly: enabled }, 'workspaceEditOnly');
+  };
 
   const handleReasoningEffortChange = async (nextEffort) => {
     const normalized = normalizeReasoningEffort(nextEffort);
@@ -3014,7 +3032,10 @@ export function App() {
                       jsx(PermissionModePicker, {
                         value: currentPermissionMode,
                         onChange: handlePermissionChange,
+                        workspaceEditOnly: settings?.workspaceEditOnly === true,
+                        onToggleWorkspaceEditOnly: handleToggleWorkspaceEditOnly,
                         busy: quickSavingKind === 'permission',
+                        busyWorkspaceEditOnly: quickSavingKind === 'workspaceEditOnly',
                         disabled:
                           booting || !settings || Boolean(quickSavingKind) || creatingSession,
                         hasRunning: hasAnyRunning,
@@ -3328,6 +3349,7 @@ export function App() {
                         workspace: effectiveWorkspace,
                         sessionId: activeSessionId,
                         revision: workspaceRevision,
+                        workspaceEditOnly: settings?.workspaceEditOnly === true,
                         onToast: showToast,
                       }),
               ],

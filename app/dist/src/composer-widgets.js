@@ -52,6 +52,7 @@ import {
   MAX_SKILL_TEXT_LENGTH,
   PERMISSION_MODES,
   REASONING_LEVELS,
+  WorkspaceLockIcon,
   buildContextSummary,
   describeTokenMetrics,
   formatCompactNumber,
@@ -152,7 +153,10 @@ export function ProfileQuickControl({
 export function PermissionModePicker({
   value = 'ask',
   onChange,
+  workspaceEditOnly = false,
+  onToggleWorkspaceEditOnly,
   busy = false,
+  busyWorkspaceEditOnly = false,
   disabled = false,
   hasRunning = false,
 }) {
@@ -168,6 +172,7 @@ export function PermissionModePicker({
   const menuId = React.useId();
   const dialogTitleId = React.useId();
 
+  const isBusy = busy || busyWorkspaceEditOnly;
   const currentMode =
     PERMISSION_MODES.find((item) => item.id === value) || PERMISSION_MODES[0];
   const CurrentIcon = currentMode.Icon;
@@ -206,13 +211,28 @@ export function PermissionModePicker({
 
   const handleSelectMode = async (modeId) => {
     setMenuOpen(false);
-    if (modeId === currentMode.id || busy || disabled) return;
+    if (modeId === currentMode.id || isBusy || disabled) return;
     if (modeId === 'full') {
       setConfirmOpen(true);
     } else {
       await onChange(modeId);
     }
   };
+
+  const handleToggleWorkspaceOnly = async () => {
+    if (!onToggleWorkspaceEditOnly || isBusy || disabled) return;
+    await onToggleWorkspaceEditOnly(!workspaceEditOnly);
+  };
+
+  const triggerTooltip = [
+    currentMode.description,
+    workspaceEditOnly
+      ? '已开启「仅在工作区编辑文件」：禁止编辑或下载到工作目录外，仍可读取外部目录、复制到工作区与上传；停用 run_command / computer_act / 本地非只读脚本与 stdio MCP。'
+      : '',
+    hasRunning ? '切换从下一条请求生效。' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   return jsxs(Fragment, {
     children: [
@@ -223,20 +243,24 @@ export function PermissionModePicker({
           jsxs('button', {
             type: 'button',
             ref: triggerRef,
-            className: `permission-trigger permission-${currentMode.id}`,
-            disabled: disabled || busy,
+            className: `permission-trigger permission-${currentMode.id}${workspaceEditOnly ? ' permission-locked' : ''}`,
+            disabled: disabled || isBusy,
             onClick: () => setMenuOpen((prev) => !prev),
-            'aria-label': `操作权限：${currentMode.label}`,
+            'aria-label': `操作权限：${currentMode.label}${workspaceEditOnly ? '，仅在工作区编辑文件' : ''}`,
             'aria-haspopup': 'menu',
             'aria-expanded': menuOpen,
             'aria-controls': menuId,
-            title:
-              currentMode.description + (hasRunning ? ' 切换从下一条请求生效。' : ''),
+            title: triggerTooltip,
             children: [
-              busy
+              isBusy
                 ? jsx(LoaderCircle, { size: 13, className: 'spin' })
                 : jsx(CurrentIcon, { size: 13 }),
               jsx('span', { children: currentMode.label }),
+              workspaceEditOnly &&
+                jsxs('span', {
+                  className: 'permission-scope-badge',
+                  children: [jsx(WorkspaceLockIcon, { size: 11, strokeWidth: 2 }), '仅工作区'],
+                }),
               jsx(ChevronDown, { size: 12 }),
             ],
           }),
@@ -249,7 +273,9 @@ export function PermissionModePicker({
               'aria-label': '选择操作权限',
               onKeyDown: (ev) => {
                 const items = Array.from(
-                  menuRef.current?.querySelectorAll('[role="menuitemradio"]') || [],
+                  menuRef.current?.querySelectorAll(
+                    '[role="menuitemradio"], [role="menuitemcheckbox"]',
+                  ) || [],
                 );
                 if (!items.length) return;
                 const cur = items.indexOf(document.activeElement);
@@ -282,7 +308,7 @@ export function PermissionModePicker({
                       'aria-checked': currentMode.id === item.id,
                       className: `permission-option${currentMode.id === item.id ? ' selected' : ''}${item.id === 'full' ? ' full' : ''}`,
                       onClick: () => handleSelectMode(item.id),
-                      disabled: disabled || busy,
+                      disabled: disabled || isBusy,
                       children: [
                         jsx(item.Icon, { size: 16 }),
                         jsxs('span', {
@@ -300,6 +326,53 @@ export function PermissionModePicker({
                     item.id,
                   ),
                 ),
+                onToggleWorkspaceEditOnly &&
+                  jsxs(Fragment, {
+                    children: [
+                      jsx('div', { className: 'permission-menu-divider', role: 'separator' }),
+                      jsxs('div', {
+                        className: 'permission-menu-caption permission-scope-caption',
+                        children: [
+                          '编辑范围',
+                          jsx('span', {
+                            className: `permission-scope-state${workspaceEditOnly ? ' is-locked' : ''}`,
+                            children: workspaceEditOnly ? '已锁定' : '不限路径',
+                          }),
+                        ],
+                      }),
+                      jsxs('button', {
+                        type: 'button',
+                        role: 'menuitemcheckbox',
+                        'aria-checked': workspaceEditOnly,
+                        className: `permission-scope-toggle${workspaceEditOnly ? ' is-active' : ''}`,
+                        disabled: disabled || isBusy,
+                        onClick: handleToggleWorkspaceOnly,
+                        children: [
+                          jsx('span', {
+                            className: 'permission-scope-icon',
+                            children: busyWorkspaceEditOnly
+                              ? jsx(LoaderCircle, { size: 15, className: 'spin' })
+                              : jsx(WorkspaceLockIcon, { size: 15 }),
+                          }),
+                          jsxs('span', {
+                            className: 'permission-scope-copy',
+                            children: [
+                              jsx('strong', { children: '仅在工作区编辑文件' }),
+                              jsx('small', {
+                                children:
+                                  '禁止编辑/下载到工作目录外，停用命令、键鼠及本地非只读脚本/MCP；仍可读取外部目录、复制到工作区及上传。',
+                              }),
+                            ],
+                          }),
+                          jsx('span', {
+                            className: `permission-switch-pill${workspaceEditOnly ? ' is-on' : ''}`,
+                            'aria-hidden': 'true',
+                            children: jsx('span', { className: 'permission-switch-thumb' }),
+                          }),
+                        ],
+                      }),
+                    ],
+                  }),
               ],
             }),
         ],
@@ -347,13 +420,26 @@ export function PermissionModePicker({
                 }),
                 jsx('h2', { id: dialogTitleId, children: '启用完全访问权限？' }),
                 jsx('p', {
-                  children:
-                    '模型可自动读取、修改任意位置的文件，运行命令（包括联网），搜索和读取公开网页，并下载文件，不再逐项请求批准。',
+                  children: workspaceEditOnly
+                    ? '模型可自动读取任意位置文件、在当前工作目录内新建/修改/下载文件、复制到工作区、上传到服务器，并搜索和读取公开网页，不再逐项请求批准。'
+                    : '模型可自动读取、修改任意位置的文件，运行命令（包括联网），搜索和读取公开网页，并下载文件，不再逐项请求批准。',
                 }),
+                workspaceEditOnly &&
+                  jsxs('div', {
+                    className: 'full-access-workspace-guard',
+                    children: [
+                      jsx(WorkspaceLockIcon, { size: 15 }),
+                      jsx('span', {
+                        children:
+                          '已开启「仅在工作区编辑文件」：工作目录外的文件写入/下载、run_command、computer_act 及本地非只读脚本/stdio MCP 仍将被硬性禁止；读取外部目录、copy_to_workspace 与 upload_file / scp_upload 仍可用。',
+                      }),
+                    ],
+                  }),
                 jsx('div', {
                   className: 'full-access-limit',
-                  children:
-                    '网页搜索、读取和下载工具仅支持公开 HTTP(S) 地址，仍有时间和大小限额。命令仍受运行时间和输出大小限制。你可以随时切回其他权限。',
+                  children: workspaceEditOnly
+                    ? '网页搜索、读取和下载工具仅支持公开 HTTP(S) 地址，仍有时间和大小限额。你可以随时切回其他权限或关闭「仅在工作区编辑文件」。'
+                    : '网页搜索、读取和下载工具仅支持公开 HTTP(S) 地址，仍有时间和大小限额。命令仍受运行时间和输出大小限制。你可以随时切回其他权限。',
                 }),
                 hasRunning &&
                   jsx('div', {

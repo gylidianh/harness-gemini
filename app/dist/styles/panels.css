@@ -496,6 +496,40 @@
   overflow: hidden;
 }
 
+.workspace-lock-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 12px 10px;
+  padding: 6px 9px;
+  border: 1px solid color-mix(in srgb, var(--green) 24%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--green-tonal) 78%, var(--panel));
+  color: var(--green);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  box-shadow: none;
+}
+
+.workspace-lock-banner > span {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workspace-lock-banner > em {
+  flex: 0 0 auto;
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+}
+
 .file-list {
   flex: 1;
   padding: 0 8px 14px;
@@ -2268,6 +2302,231 @@
   color: var(--muted);
   font-size: 11px;
   line-height: 1.75;
+}
+
+/* Workspace-only edit boundary card inside Settings -> 工作区 */
+.workspace-guard-card {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) 40px;
+  align-items: center;
+  column-gap: 12px;
+  padding: 13px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  cursor: pointer;
+  box-shadow: none;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.workspace-guard-card:hover {
+  border-color: var(--line-strong);
+  background: color-mix(in srgb, var(--hover) 65%, var(--surface));
+}
+
+.workspace-guard-card.is-active {
+  border-color: color-mix(in srgb, var(--green) 36%, var(--line));
+  background: color-mix(in srgb, var(--green-tonal) 62%, var(--surface));
+}
+
+.workspace-guard-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--hover);
+  color: var(--muted);
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.workspace-guard-card.is-active .workspace-guard-icon {
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+  color: var(--green);
+}
+
+.workspace-guard-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.workspace-guard-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.workspace-guard-title strong {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.workspace-guard-pill {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  padding: 1px 7px;
+  border-radius: var(--radius-full);
+  background: var(--hover);
+  color: var(--subtle);
+}
+
+.workspace-guard-pill.is-locked {
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+  color: var(--green);
+}
+
+.workspace-guard-copy small {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.workspace-guard-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 40px;
+  height: 22px;
+}
+
+.workspace-guard-switch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.workspace-guard-slider {
+  position: relative;
+  width: 40px;
+  height: 22px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--line-strong);
+  background: var(--input-bg);
+  box-sizing: border-box;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+  pointer-events: none;
+}
+
+.workspace-guard-slider::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  box-sizing: border-box;
+  transition: transform 0.16s var(--ease-out-soft), border-color 0.16s ease;
+}
+
+.workspace-guard-switch input:checked + .workspace-guard-slider {
+  background: var(--green);
+  border-color: var(--green);
+}
+
+.workspace-guard-switch input:checked + .workspace-guard-slider::after {
+  transform: translateX(18px);
+  background: #ffffff;
+  border-color: transparent;
+}
+
+.workspace-guard-switch input:focus-visible + .workspace-guard-slider {
+  box-shadow: var(--focus-ring);
+}
+
+.workspace-guard-switch input:disabled + .workspace-guard-slider {
+  opacity: 0.5;
+}
+
+.workspace-guard-rules {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+@media (width <= 640px) {
+  .workspace-guard-rules {
+    grid-template-columns: 1fr;
+  }
+}
+
+.workspace-guard-rule {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.workspace-guard-rule strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.workspace-guard-rule strong::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.workspace-guard-rule.is-allow strong {
+  color: var(--green);
+}
+
+.workspace-guard-rule.is-allow strong::before {
+  background: var(--green);
+}
+
+.workspace-guard-rule.is-block strong {
+  color: var(--red);
+}
+
+.workspace-guard-rule.is-block strong::before {
+  background: var(--red);
+}
+
+.full-access-workspace-guard {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--green) 28%, var(--line));
+  border-radius: 10px;
+  background: var(--green-tonal);
+  color: var(--green);
+  font-size: 12px;
+  line-height: 1.55;
+  text-align: left;
+}
+
+.full-access-workspace-guard > svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
 }
 
 /* External Skills Settings */

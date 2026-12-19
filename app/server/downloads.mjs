@@ -25,7 +25,14 @@ async function existingFile(filename) {
 
 export async function validateDownloadDestination(args, { workspace, access = {} }) {
   const normalized = normalizeDownloadArgs(args);
-  const target = await workspacePath(workspace, normalized.path, { ...access, allowMissing: true });
+  const effectiveAccess = access.workspaceEditOnly === true
+    ? {
+        ...access,
+        allowExternal: false,
+        externalError: access.externalError || '已开启「仅在工作区编辑文件」：无权限将文件下载或保存到工作目录之外的位置（含符号链接指向的外部路径）。',
+      }
+    : access;
+  const target = await workspacePath(workspace, normalized.path, { ...effectiveAccess, allowMissing: true });
   if (samePath(target.root, target.absolute)) throw new HttpError(400, '请填写保存的文件名，不能把工作目录替换为文件。');
   const existing = await existingFile(target.absolute);
   if (existing && !existing.isFile()) throw new HttpError(400, '下载目标不是普通文件。');
@@ -89,12 +96,19 @@ async function publishByCopy(temporary, destination, expectedBytes, signal) {
 /** Keep binary data on disk; publish the completed file only after verification. */
 export async function downloadFile(args, { workspace, signal, access = {}, fetcher = fetchUrlBytes, onProgress } = {}) {
   checkAbort(signal);
+  const effectiveAccess = access.workspaceEditOnly === true
+    ? {
+        ...access,
+        allowExternal: false,
+        externalError: access.externalError || '已开启「仅在工作区编辑文件」：无权限将文件下载或保存到工作目录之外的位置（含符号链接指向的外部路径）。',
+      }
+    : access;
   const normalized = normalizeDownloadArgs(args);
-  const target = await validateDownloadDestination(normalized, { workspace, access });
+  const target = await validateDownloadDestination(normalized, { workspace, access: effectiveAccess });
   const parent = path.dirname(target.absolute);
   checkAbort(signal);
   await fs.mkdir(parent, { recursive: true });
-  await workspacePath(workspace, normalized.path, { ...access, allowMissing: true, expectedPath: target.absolute });
+  await workspacePath(workspace, normalized.path, { ...effectiveAccess, allowMissing: true, expectedPath: target.absolute });
   const parentStat = await fs.stat(parent);
   const temporary = path.join(parent, `.${path.basename(target.absolute)}.${randomUUID()}.part`);
   let handle;
@@ -103,7 +117,7 @@ export async function downloadFile(args, { workspace, signal, access = {}, fetch
   const hash = createHash('sha256');
 
   const checkDestination = async () => {
-    const checked = await workspacePath(workspace, normalized.path, { ...access, allowMissing: true, expectedPath: target.absolute });
+    const checked = await workspacePath(workspace, normalized.path, { ...effectiveAccess, allowMissing: true, expectedPath: target.absolute });
     if (!sameFile(parentStat, await fs.stat(parent)) || !samePath(parent, await fs.realpath(parent))) throw new HttpError(409, '下载目录在执行期间发生变化，请重新确认。');
     const named = await fs.lstat(temporary);
     if (!named.isFile() || !sameFile(opened, named)) throw new HttpError(409, '下载临时文件发生变化，已停止保存。');

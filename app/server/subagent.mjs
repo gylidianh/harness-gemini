@@ -20,7 +20,7 @@ import { promises as fs } from 'node:fs';
 import { ANTIGRAVITY_IDENTITY, SESSION_RUNTIME_GUIDANCE } from './assistant-persona.mjs';
 import { completion, isInterrupted, protocolOf } from './provider.mjs';
 import { filterToolResult, invalidToolDiagnostic, RESEND_TOOL_PROMPT } from './tool-arguments.mjs';
-import { approvalSummary, executeTool, planToolExecution } from './tools.mjs';
+import { approvalSummary, executeTool, planToolExecution, redactUploadArgsForDisplay } from './tools.mjs';
 import { contextText } from './media.mjs';
 import { externalPathTargets, isExternalTool } from './external-skills.mjs';
 import { isMcpTool } from './mcp-manager.mjs';
@@ -135,8 +135,11 @@ export function formatSubagentToolContent(stepName, output) {
   });
 }
 
-function systemPrompt({ workspace, approvalMode, canSpawn }) {
-  const rules = APPROVAL_RULES[approvalMode] ?? APPROVAL_RULES.ask;
+function systemPrompt({ workspace, approvalMode, workspaceEditOnly = false, canSpawn }) {
+  const baseRules = APPROVAL_RULES[approvalMode] ?? APPROVAL_RULES.ask;
+  const rules = workspaceEditOnly === true
+    ? `${baseRules} 【硬性限制：已开启「仅在工作区编辑文件」】该限制仅禁止编辑/写入/下载到工作目录之外，不限制读取桌面等外部路径（仍按审批模式执行）；仍可使用 list_directory、read_file 只读查看外部目录，使用 copy_to_workspace 将外部文件/文件夹只读复制到工作目录内，使用 upload_file（HTTP/HTTPS）或 scp_upload（SSH/SCP 密钥批处理模式）上传到服务器。但无论当前审批模式为何，均无权限在工作目录之外新建、修改、覆盖或下载文件（含符号链接指向的外部路径）；run_command、computer_act 以及非只读的本地外置脚本 / 本地 stdio MCP 工具均已禁用，不得尝试绕过。`
+    : baseRules;
   // 1.3.4: decided by the tools the child is actually given. The parent passes depth 0 but drops
   // spawn_subagent from the child's tools, so every child was told it could delegate and could not.
   const spawnLine = canSpawn
@@ -232,7 +235,7 @@ export async function runSubagent({
   };
 
   const messages = [
-    { role: 'system', content: systemPrompt({ workspace, approvalMode: settings.approvalMode, canSpawn: depth < MAX_SUBAGENT_DEPTH && (tools ?? []).some(tool => tool?.function?.name === 'spawn_subagent') }) },
+    { role: 'system', content: systemPrompt({ workspace, approvalMode: settings.approvalMode, workspaceEditOnly: settings.workspaceEditOnly === true, canSpawn: depth < MAX_SUBAGENT_DEPTH && (tools ?? []).some(tool => tool?.function?.name === 'spawn_subagent') }) },
     { role: 'user', content: prompt },
   ];
   /**
@@ -248,7 +251,7 @@ export async function runSubagent({
   const rounds = configured === 0 ? MAX_SUBAGENT_ROUNDS : Math.min(configured, MAX_SUBAGENT_ROUNDS);
 
   const toolImages = new ToolImageLedger();
-  const pdfPipeline = await new PdfPipeline({ workspace, externalSkills, signal, toolImages, approvalMode: settings.approvalMode }).init();
+  const pdfPipeline = await new PdfPipeline({ workspace, externalSkills, signal, toolImages, approvalMode: settings.approvalMode, workspaceEditOnly: settings.workspaceEditOnly === true }).init();
   messages[0].content += '\n' + await pdfPipeline.prompt();
   const readGuard = new ReadGuard();
   const guardKeys = new Map();
@@ -458,7 +461,7 @@ export async function runSubagent({
       for (const call of result.toolCalls) {
         checkAbort(signal);
         const args = JSON.parse(call.function.arguments);
-        const step = { id: randomUUID(), name: call.function.name, status: 'running', args, output: null, approvalId: null };
+        const step = { id: randomUUID(), name: call.function.name, status: 'running', args: redactUploadArgsForDisplay(call.function.name, args), output: null, approvalId: null };
         state.steps.push(step);
         await publish(true);
         let output;
@@ -473,7 +476,7 @@ export async function runSubagent({
             ? { requiresApproval: false, reason: '团队协作工具只读写本团队的共享看板。', access: { allowExternal: false } }
             : step.name === 'record_pdf_pages'
               ? { requiresApproval: false, reason: '保存本会话 PDF 页读取记录', access: { allowExternal: false, expectedPath: await fs.realpath(workspace) } }
-              : await planToolExecution(step.name, args, { workspace, approvalMode: settings.approvalMode, externalSkills, mcpManager });
+              : await planToolExecution(step.name, args, { workspace, approvalMode: settings.approvalMode, workspaceEditOnly: settings.workspaceEditOnly === true, externalSkills, mcpManager });
           if (plan.requiresApproval) {
             step.status = 'pending';
             await publish(true);
@@ -496,7 +499,7 @@ export async function runSubagent({
           const guarded = guardSkill && !managedPdf ? await readGuard.check(guardSkill, args, workspace) : { key: null };
           guardKeys.set(call.id, guarded);
           const invoke = (name, input, customAccess = plan.access) => executeTool(name, input, {
-            workspace, signal, generateImage, access: customAccess, webOptions, requestBrowser, externalSkills, mcpManager, fileChanges,
+            workspace, signal, generateImage, access: customAccess, workspaceEditOnly: settings.workspaceEditOnly === true, webOptions, requestBrowser, externalSkills, mcpManager, fileChanges,
           });
           if (guarded.output) output = guarded.output;
           else if (teamManaged) output = await teamTools.run(step.name, args);
@@ -510,7 +513,7 @@ export async function runSubagent({
                 throw new HttpError(403, '子代理没有被提供工具 ext_read_pdf，不能续读 PDF。');
               }
               const nextPlan = await planToolExecution('ext_read_pdf', nextInput, {
-                workspace, approvalMode: settings.approvalMode, externalSkills, mcpManager,
+                workspace, approvalMode: settings.approvalMode, workspaceEditOnly: settings.workspaceEditOnly === true, externalSkills, mcpManager,
               });
               const pdfSkill = externalSkills?.get?.('ext_read_pdf');
               const plannedTargets = pdfSkill && nextPlan.access?.expectedPath

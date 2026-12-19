@@ -5,6 +5,8 @@
  */
 
 import {
+  jsx,
+  jsxs,
   CodeXml,
   ImagePlus,
   MessageSquare,
@@ -314,6 +316,7 @@ export function createSettingsDraft(settings) {
     completionNotification: settings?.completionNotification ?? true,
     autoCompact: settings?.autoCompact ?? true,
     fileChangesEnabled: settings?.fileChangesEnabled ?? true,
+    workspaceEditOnly: settings?.workspaceEditOnly === true,
     globalProxyUrl: settings?.globalProxyUrl || '',
     skin: normalizeSkinId(settings?.skin),
   };
@@ -353,6 +356,28 @@ export function isValidHttpBaseUrl(value) {
 /* -------------------------------------------------------------------------- */
 /* Permission Modes                                                           */
 /* -------------------------------------------------------------------------- */
+
+export function WorkspaceLockIcon({ size = 14, className = '', strokeWidth = 1.9 }) {
+  return jsxs('svg', {
+    width: size,
+    height: size,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    className,
+    'aria-hidden': 'true',
+    children: [
+      jsx('path', {
+        d: 'M20 10.5V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L7.6 3.9A2 2 0 0 0 5.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h7',
+      }),
+      jsx('rect', { x: 14, y: 15, width: 8, height: 6, rx: 1.5 }),
+      jsx('path', { d: 'M16 15v-1.5a2 2 0 1 1 4 0V15' }),
+    ],
+  });
+}
 
 export const PERMISSION_MODES = [
   {

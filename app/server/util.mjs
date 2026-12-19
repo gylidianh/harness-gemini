@@ -133,7 +133,7 @@ function displayPath(root, absolute) {
 }
 
 /** Resolve every existing component, including symlinks, before a file tool uses it. */
-export async function workspacePath(root, requested = '.', { allowMissing = false, allowExternal = false, expectedPath } = {}) {
+export async function workspacePath(root, requested = '.', { allowMissing = false, allowExternal = false, expectedPath, externalError } = {}) {
   boundedString(requested || '.', '文件路径', { max: 4_096 });
   allowExternal = allowExternal === true;
   validateFilePath(requested || '.');
@@ -141,7 +141,7 @@ export async function workspacePath(root, requested = '.', { allowMissing = fals
   const lexicalRoot = path.resolve(root);
   const lexical = path.resolve(lexicalRoot, requested || '.');
   let external = !inside(lexicalRoot, lexical);
-  if (external && !allowExternal) throw new HttpError(403, '只能访问当前工作目录内的路径；外部路径需要批准。');
+  if (external && !allowExternal) throw new HttpError(403, externalError || '只能访问当前工作目录内的路径；外部路径需要批准。');
   const anchor = external ? path.parse(lexical).root : lexicalRoot;
   const parts = path.relative(anchor, lexical).split(path.sep).filter(Boolean);
   let current = external ? await fs.realpath(anchor) : canonicalRoot;
@@ -156,13 +156,13 @@ export async function workspacePath(root, requested = '.', { allowMissing = fals
     }
     current = stat.isSymbolicLink() ? await fs.realpath(next) : next;
     external ||= !inside(canonicalRoot, current);
-    if (external && !allowExternal) throw new HttpError(403, '符号链接指向工作目录之外，需要批准后才能访问。');
+    if (external && !allowExternal) throw new HttpError(403, externalError || '符号链接指向工作目录之外，需要批准后才能访问。');
     if (index < parts.length - 1 && !(await fs.stat(current)).isDirectory()) {
       throw new HttpError(400, '路径的父级不是文件夹。');
     }
   }
   external ||= !inside(canonicalRoot, current);
-  if (external && !allowExternal) throw new HttpError(403, '只能访问当前工作目录内的路径；外部路径需要批准。');
+  if (external && !allowExternal) throw new HttpError(403, externalError || '只能访问当前工作目录内的路径；外部路径需要批准。');
   if (expectedPath !== undefined && !samePath(expectedPath, current)) throw new HttpError(403, '目标的真实路径已变化，请重新确认后再操作。');
   return { root: canonicalRoot, absolute: current, relative: displayPath(canonicalRoot, current), external };
 }

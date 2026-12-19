@@ -27,6 +27,7 @@ export function createComputerSettingsPanel(React) {
     const supported = value ? value.supported !== false : true;
     const enabled = value?.enabled === true;
     const mode = value?.approvalMode ?? 'ask';
+    const workspaceEditOnly = value?.workspaceEditOnly === true;
     const modeText = mode === 'full' ? '完整访问（不再询问）' : mode === 'smart' ? '帮我批准（智能）' : '请求批准';
     return h('div', { className: 'computer-settings' },
       h('p', { className: 'computer-intro' },
@@ -57,9 +58,11 @@ export function createComputerSettingsPanel(React) {
 
       h('div', { className: 'computer-meta' },
         h('span', null, '当前权限模式：', h('strong', null, modeText)),
-        h('span', { className: 'computer-meta-note' }, mode === 'full'
-          ? '桌面操作不会逐次询问。'
-          : '每次操作都会要求批准。')),
+        h('span', { className: 'computer-meta-note' }, workspaceEditOnly
+          ? '已开启「仅在工作区编辑文件」，computer_act 键鼠操控当前已暂停。'
+          : mode === 'full'
+            ? '桌面操作不会逐次询问。'
+            : '每次操作都会要求批准。')),
 
       h('p', { className: 'computer-footnote' },
         '开启后，编程模式的对话里会多出 computer_windows、computer_screenshot、computer_act 三个工具；',
@@ -75,7 +78,7 @@ export function createComputerSettingsPanel(React) {
       if (!response.ok) throw new Error('无法读取设置。');
       const body = await response.json();
       const supported = typeof navigator === 'undefined' || /windows/i.test(navigator.userAgent || '');
-      return { enabled: body?.computerUseEnabled === true, approvalMode: body?.approvalMode ?? 'ask', supported };
+      return { enabled: body?.computerUseEnabled === true, approvalMode: body?.approvalMode ?? 'ask', workspaceEditOnly: body?.workspaceEditOnly === true, supported };
     };
 
     React.useEffect(() => {
@@ -105,7 +108,7 @@ export function createComputerSettingsPanel(React) {
         if (!alive.current) return;
         setState(s => ({
           ...s, busy: '',
-          value: { ...(s.value ?? {}), enabled: body?.computerUseEnabled === true, approvalMode: body?.approvalMode ?? s.value?.approvalMode ?? 'ask' },
+          value: { ...(s.value ?? {}), enabled: body?.computerUseEnabled === true, approvalMode: body?.approvalMode ?? s.value?.approvalMode ?? 'ask', workspaceEditOnly: body?.workspaceEditOnly ?? s.value?.workspaceEditOnly ?? false },
           notice: next ? '桌面控制已打开。' : '桌面控制已关闭。',
         }));
       } catch (error) {
