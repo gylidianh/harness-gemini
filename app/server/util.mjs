@@ -176,9 +176,29 @@ export function insideAsar(target) {
   return Boolean(process.versions?.electron) && /\.asar(?:[\\/]|$)/i.test(String(target ?? ''));
 }
 
-function sameIdentity(left, right, target) {
+export function sameIdentity(left, right, target) {
   if (insideAsar(target)) return left.isDirectory() === right.isDirectory() && left.isFile() === right.isFile() && left.size === right.size;
   return left.dev === right.dev && left.ino === right.ino;
+}
+
+function localTimeZoneLabel(date = new Date()) {
+  const offsetMinutes = -date.getTimezoneOffset();
+  const sign = offsetMinutes >= 0 ? '+' : '-';
+  const abs = Math.abs(offsetMinutes);
+  return `UTC${sign}${String(Math.floor(abs / 60)).padStart(2, '0')}:${String(abs % 60).padStart(2, '0')}`;
+}
+
+function entryTimestamps(stat) {
+  const mtimeMs = Number.isFinite(stat?.mtimeMs) ? Math.floor(stat.mtimeMs) : null;
+  if (mtimeMs === null) return { mtimeMs: null, modifiedAt: null, modifiedLocal: null };
+  const d = new Date(mtimeMs);
+  if (Number.isNaN(d.getTime())) return { mtimeMs: null, modifiedAt: null, modifiedLocal: null };
+  const pad = n => String(n).padStart(2, '0');
+  return {
+    mtimeMs,
+    modifiedAt: d.toISOString(),
+    modifiedLocal: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`,
+  };
 }
 
 export async function listDirectory(root, requested = '.', access = {}) {
@@ -195,16 +215,19 @@ export async function listDirectory(root, requested = '.', access = {}) {
     };
     // 1.3.0: one entry that cannot be inspected (C:\\DumpStack.log.tmp, pagefile.sys) is reported
     // as such instead of failing the whole listing.
-    if (child.isFile()) {
-      try { entry.size = (await fs.lstat(path.join(resolved.absolute, child.name))).size; }
-      catch (error) { entry.error = ['EPERM', 'EACCES', 'EBUSY'].includes(error?.code) ? '无权限读取大小' : '无法读取大小'; }
+    try {
+      const stat = await fs.lstat(path.join(resolved.absolute, child.name));
+      if (child.isFile()) entry.size = stat.size;
+      Object.assign(entry, entryTimestamps(stat));
+    } catch (error) {
+      entry.error = ['EPERM', 'EACCES', 'EBUSY'].includes(error?.code) ? '无权限读取属性' : '无法读取属性';
     }
     return entry;
   }));
   const checked = await workspacePath(root, requested, { ...access, expectedPath: resolved.absolute });
   const after = await fs.stat(checked.absolute);
   if (!sameIdentity(before, after, checked.absolute)) throw new HttpError(409, '文件夹在读取期间发生变化，请重试。');
-  return { root: resolved.root, path: resolved.relative, entries, truncated: children.length > 1_000 };
+  return { root: resolved.root, path: resolved.relative, timeZone: localTimeZoneLabel(), entries, truncated: children.length > 1_000 };
 }
 
 export async function readWorkspaceFile(root, requested, maxBytes = 200_000, access = {}) {

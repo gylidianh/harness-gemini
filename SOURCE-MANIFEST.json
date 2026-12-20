@@ -1,8 +1,8 @@
 {
-  "version": "2.1.3",
-  "release": "https://github.com/gylidianh/harness-gemini/releases/tag/v2.1.3",
-  "installerSha256": "7e48f6d3ebf36eec329f354962cf4f6798ddc01de68e666f8278e1a8b9186677",
-  "appArchiveSha256": "992354795964f374070408f93f01009a2acb3caf85adae7d04e5dc0bbdaae454",
+  "version": "2.1.4",
+  "release": "https://github.com/gylidianh/harness-gemini/releases/tag/v2.1.4",
+  "installerSha256": "033574f2ffd89f98a1d24471f1627b3e078ce88dbb072cf24a461c5f7c030f12",
+  "appArchiveSha256": "cc94b83d7ab45e9c882f683d613e716e0d1df561fa087ce8dc69d8ae9b5fc24d",
   "scope": "Desktop, server, shared modules, complete editable UI, generated assets, remote/relay pages and licenses",
   "excluded": [
     "node_modules",
@@ -675,7 +675,7 @@
     },
     {
       "path": "app/dist/src/composer-widgets.js",
-      "archiveSha256": "37d0e47bed764e6f6568d5c69f83099a544ef1b23dcef4eebe2530e098c5cee1",
+      "archiveSha256": "8aabe279669908c6b39fe1c1e7b431299061b131269052e33dc90e9c28ba140d",
       "comparison": "byte-identical"
     },
     {
@@ -705,7 +705,7 @@
     },
     {
       "path": "app/dist/src/settings-drawer.js",
-      "archiveSha256": "93c892681a5e313c159c45f53c8f79ca40cf92e2c92e9b26644af62eeb9c80a9",
+      "archiveSha256": "5a93ad416f96fe50eb2fb564e361d9ea73aa1510b2c7b983fa31ebcaa28c2845",
       "comparison": "byte-identical"
     },
     {
@@ -820,7 +820,7 @@
     },
     {
       "path": "app/server/app.mjs",
-      "archiveSha256": "435e25d4aaa13ee38f2dd371167a9e031a6dcf0835aa3b6ae3660487cedde4ef",
+      "archiveSha256": "411c5bf3b507f1121ff45ad134a794dcc329b2eefde401f2fdab80f162f0f534",
       "comparison": "byte-identical"
     },
     {
@@ -1054,6 +1054,11 @@
       "comparison": "byte-identical"
     },
     {
+      "path": "app/server/scan-files.mjs",
+      "archiveSha256": "81b8de77e107e81b7e104b76bffa06f3ea23ee9ff24790d6ea400c748fa5d1a7",
+      "comparison": "byte-identical"
+    },
+    {
       "path": "app/server/secret.mjs",
       "archiveSha256": "dc985adf314bb44fa286846e3d6dc9138f1bc2f8335a5983d30261612db1cabe",
       "comparison": "byte-identical"
@@ -1070,7 +1075,7 @@
     },
     {
       "path": "app/server/subagent.mjs",
-      "archiveSha256": "345e2fd0be48f4450723c3428a5d5b46dc6e252f846d0c5e5795efaaf43ece89",
+      "archiveSha256": "896af4a2501828b58f7f4df04fb2882958fda990b1750bdf2681685420a7aac2",
       "comparison": "byte-identical"
     },
     {
@@ -1095,7 +1100,7 @@
     },
     {
       "path": "app/server/tools.mjs",
-      "archiveSha256": "b6d7cbf7543638063e2f9d95a80c95535eeee10190dda50543e4c6fd12102ea4",
+      "archiveSha256": "a003ecd5f016b8983e71c66ae53183d0081d7ca10e8773896dd4933340fdfb45",
       "comparison": "byte-identical"
     },
     {
@@ -1110,7 +1115,7 @@
     },
     {
       "path": "app/server/util.mjs",
-      "archiveSha256": "b734d820577b76da51ca5b000ae4fc6d7d021b8215215b5a2c6f5e574211fe84",
+      "archiveSha256": "68010ea2d57eab6b4e6bd2a37ec466717cf6b3fa022091670d0dd82b9834c22f",
       "comparison": "byte-identical"
     },
     {
@@ -1832,8 +1837,8 @@
     },
     {
       "path": "app/dist/src/composer-widgets.js",
-      "bytes": 64686,
-      "sha256": "37d0e47bed764e6f6568d5c69f83099a544ef1b23dcef4eebe2530e098c5cee1"
+      "bytes": 64738,
+      "sha256": "8aabe279669908c6b39fe1c1e7b431299061b131269052e33dc90e9c28ba140d"
     },
     {
       "path": "app/dist/src/main.js",
@@ -1862,8 +1867,8 @@
     },
     {
       "path": "app/dist/src/settings-drawer.js",
-      "bytes": 70328,
-      "sha256": "93c892681a5e313c159c45f53c8f79ca40cf92e2c92e9b26644af62eeb9c80a9"
+      "bytes": 70349,
+      "sha256": "5a93ad416f96fe50eb2fb564e361d9ea73aa1510b2c7b983fa31ebcaa28c2845"
     },
     {
       "path": "app/dist/src/themes.js",
@@ -1963,12 +1968,12 @@
     {
       "path": "app/package-lock.json",
       "bytes": 112161,
-      "sha256": "69f8afef2c8ae45037bb8a8edae3a08916032c64f466ddf48df933c60cabfd3a"
+      "sha256": "bb048a53410ca4839478aebe70a038ccaa07697fdd097bd6fa0e3eceea82cff4"
     },
     {
       "path": "app/package.json",
       "bytes": 889,
-      "sha256": "9f917d76cf6e2232d5280407dfbb4c9c64dce654efbc38c3d19b39430403116d"
+      "sha256": "ff982dd360d84baf549a11330c77c1fe76467217445070914422af6deba3a767"
     },
     {
       "path": "app/remote/device-store.mjs",
@@ -1987,8 +1992,8 @@
     },
     {
       "path": "app/server/app.mjs",
-      "bytes": 210077,
-      "sha256": "435e25d4aaa13ee38f2dd371167a9e031a6dcf0835aa3b6ae3660487cedde4ef"
+      "bytes": 211259,
+      "sha256": "411c5bf3b507f1121ff45ad134a794dcc329b2eefde401f2fdab80f162f0f534"
     },
     {
       "path": "app/server/assistant-persona.mjs",
@@ -2221,6 +2226,11 @@
       "sha256": "05dc4d873d0df59c8349d5202e54d5c2d79019a24259364440f1b300ebda98a7"
     },
     {
+      "path": "app/server/scan-files.mjs",
+      "bytes": 15140,
+      "sha256": "81b8de77e107e81b7e104b76bffa06f3ea23ee9ff24790d6ea400c748fa5d1a7"
+    },
+    {
       "path": "app/server/secret.mjs",
       "bytes": 9213,
       "sha256": "dc985adf314bb44fa286846e3d6dc9138f1bc2f8335a5983d30261612db1cabe"
@@ -2237,8 +2247,8 @@
     },
     {
       "path": "app/server/subagent.mjs",
-      "bytes": 46338,
-      "sha256": "345e2fd0be48f4450723c3428a5d5b46dc6e252f846d0c5e5795efaaf43ece89"
+      "bytes": 46417,
+      "sha256": "896af4a2501828b58f7f4df04fb2882958fda990b1750bdf2681685420a7aac2"
     },
     {
       "path": "app/server/team-configurations.mjs",
@@ -2262,8 +2272,8 @@
     },
     {
       "path": "app/server/tools.mjs",
-      "bytes": 100159,
-      "sha256": "b6d7cbf7543638063e2f9d95a80c95535eeee10190dda50543e4c6fd12102ea4"
+      "bytes": 103525,
+      "sha256": "a003ecd5f016b8983e71c66ae53183d0081d7ca10e8773896dd4933340fdfb45"
     },
     {
       "path": "app/server/transfer-tools.mjs",
@@ -2277,8 +2287,8 @@
     },
     {
       "path": "app/server/util.mjs",
-      "bytes": 11582,
-      "sha256": "b734d820577b76da51ca5b000ae4fc6d7d021b8215215b5a2c6f5e574211fe84"
+      "bytes": 12615,
+      "sha256": "68010ea2d57eab6b4e6bd2a37ec466717cf6b3fa022091670d0dd82b9834c22f"
     },
     {
       "path": "app/server/web.mjs",
@@ -2827,8 +2837,8 @@
     },
     {
       "path": "app/ui/src/composer-widgets.js",
-      "bytes": 64694,
-      "sha256": "6dc92c27640ee47384b16b149b85da4d539ecb860c060392b55158a3ccae0f90"
+      "bytes": 64746,
+      "sha256": "def069cdf4404f45c4586ac334a1556c2fc55e39262047a8e2d3a0edb3a00b71"
     },
     {
       "path": "app/ui/src/main.js",
@@ -2857,8 +2867,8 @@
     },
     {
       "path": "app/ui/src/settings-drawer.js",
-      "bytes": 70360,
-      "sha256": "83ec5e49b4d68c7f28f8e4e40c58499632cf2c63e4e7b9d295ace30961fc6743"
+      "bytes": 70381,
+      "sha256": "6d11eec320a26ec21a5d187d145a377545099101383bb399158626ecd87ea79a"
     },
     {
       "path": "app/ui/src/themes.js",

@@ -138,7 +138,7 @@ export function formatSubagentToolContent(stepName, output) {
 function systemPrompt({ workspace, approvalMode, workspaceEditOnly = false, canSpawn }) {
   const baseRules = APPROVAL_RULES[approvalMode] ?? APPROVAL_RULES.ask;
   const rules = workspaceEditOnly === true
-    ? `${baseRules} 【硬性限制：已开启「仅在工作区编辑文件」】该限制仅禁止编辑/写入/下载到工作目录之外，不限制读取桌面等外部路径（仍按审批模式执行）；仍可使用 list_directory、read_file 只读查看外部目录，使用 copy_to_workspace 将外部文件/文件夹只读复制到工作目录内，使用 upload_file（HTTP/HTTPS）或 scp_upload（SSH/SCP 密钥批处理模式）上传到服务器。但无论当前审批模式为何，均无权限在工作目录之外新建、修改、覆盖或下载文件（含符号链接指向的外部路径）；run_command、computer_act 以及非只读的本地外置脚本 / 本地 stdio MCP 工具均已禁用，不得尝试绕过。`
+    ? `${baseRules} 【硬性限制：已开启「仅在工作区编辑文件」】该限制仅禁止编辑/写入/下载到工作目录之外，不限制读取或扫描桌面、公盘等外部路径（仍按审批模式执行）；仍可使用 list_directory、scan_files（递归扫描并返回大小与修改时间）、read_file 只读查看外部目录，使用 copy_to_workspace 将外部文件/文件夹只读复制到工作目录内，使用 upload_file（HTTP/HTTPS）或 scp_upload（SSH/SCP 密钥批处理模式）上传到服务器。但无论当前审批模式为何，均无权限在工作目录之外新建、修改、覆盖或下载文件（含符号链接指向的外部路径）；run_command、computer_act 以及非只读的本地外置脚本 / 本地 stdio MCP 工具均已禁用，不得尝试绕过。`
     : baseRules;
   // 1.3.4: decided by the tools the child is actually given. The parent passes depth 0 but drops
   // spawn_subagent from the child's tools, so every child was told it could delegate and could not.

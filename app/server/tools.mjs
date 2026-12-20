@@ -56,6 +56,14 @@ import {
   uploadApprovalSummary,
 } from './transfer-tools.mjs';
 export { redactUploadArgsForDisplay };
+import {
+  formatLocalTimeZone,
+  normalizeScanFilesArgs,
+  planScanFiles,
+  scanApprovalSummary,
+  scanFiles,
+  statTimestamps,
+} from './scan-files.mjs';
 
 /** How long a kill is given to report back before the direct process is killed as a fallback. */
 const KILL_TIMEOUT_MS = 10_000;
@@ -346,8 +354,22 @@ export const AGENT_TOOLS = [
     question: { type: 'string', minLength: 1, maxLength: 2000 },
     options: { type: 'array', maxItems: 8, items: { type: 'string', minLength: 1, maxLength: 200 } },
   }, ['question']),
-  functionTool('list_directory', '列出文件夹。工作目录内读取可自动执行；外部路径按当前权限模式处理。被用户拒绝后不得尝试绕过。', { path: { type: 'string', description: '相对工作目录的路径或绝对路径，默认 .' } }),
-  functionTool('read_file', '读取 UTF-8 普通文本文件，单次最多返回 200 KB（200000 字节）。支持可选 offset（起始字节偏移，从 0 开始）与 limit（单次最多读取字节数，上限 200000）分段读取大文件；返回 truncated 与 nextOffset 供续读。相对路径基于工作目录；外部访问按当前权限模式处理。', {
+  functionTool('list_directory', '列出文件夹中的直接子项，返回类型、文件大小（size）与修改时间（mtimeMs、modifiedAt UTC ISO、modifiedLocal 本机时间及 timeZone）。工作目录内读取可自动执行；外部路径按当前权限模式处理。递归扫描或按时间/后缀筛选请用 scan_files。被用户拒绝后不得尝试绕过。', { path: { type: 'string', description: '相对工作目录的路径或绝对路径，默认 .' } }),
+  functionTool('scan_files', '只读递归扫描文件夹，返回文件（可选含目录）的大小与修改时间（mtimeMs、modifiedAt UTC ISO、modifiedLocal 本机时间及 timeZone），支持按修改时间区间、文件后缀、文件名/路径关键词、深度筛选与排序。无需执行命令行或扫描脚本；即使开启「仅在工作区编辑文件」也可用（工作目录内自动执行，外部目录/公盘按当前审批模式批准后只读扫描），自动跳过符号链接。', {
+    path: { type: 'string', description: '要扫描的根目录路径（相对工作目录或绝对路径，支持公盘/UNC 路径），默认 .' },
+    maxDepth: { type: 'integer', minimum: 0, maximum: 16, description: '递归深度（0 表示仅扫描当前目录直接子项），默认 6，上限 16' },
+    maxResults: { type: 'integer', minimum: 1, maximum: 2000, description: '最多返回的匹配条目数（先排序后截断），默认 500，上限 2000' },
+    maxVisited: { type: 'integer', minimum: 1, maximum: 50000, description: '最多检查的目录条目总数上限，默认 20000，上限 50000' },
+    includeDirectories: { type: 'boolean', description: '是否在结果中包含文件夹本身，默认 false' },
+    extensions: { type: 'array', maxItems: 32, items: { type: 'string' }, description: '可选：按文件后缀筛选，例如 ["pdf", ".xlsx", "docx"]' },
+    nameContains: { type: 'string', description: '可选：按名称（或含 / 的相对路径）不区分大小写包含匹配' },
+    modifiedAfter: { type: 'string', description: '可选：修改时间下限（含），支持 YYYY-MM-DD（本机 00:00:00）、ISO 8601 或毫秒时间戳' },
+    modifiedBefore: { type: 'string', description: '可选：修改时间上限（含），支持 YYYY-MM-DD（本机 23:59:59.999）、ISO 8601 或毫秒时间戳' },
+    sortBy: { type: 'string', enum: ['modified', 'name', 'size'], description: '排序字段，默认 modified' },
+    sortOrder: { type: 'string', enum: ['asc', 'desc'], description: '排序方向（modified/size 默认 desc，name 默认 asc）' },
+    timeoutMs: { type: 'integer', minimum: 1000, maximum: 60000, description: '最长扫描时间（毫秒），默认 30000；超时会返回已扫描到的部分结果并标记 timedOut: true' },
+  }),
+  functionTool('read_file', '读取 UTF-8 普通文本文件，单次最多返回 200 KB（200000 字节），同时返回文件大小与修改时间（mtimeMs、modifiedAt、modifiedLocal、timeZone）。支持可选 offset（起始字节偏移，从 0 开始）与 limit（单次最多读取字节数，上限 200000）分段读取大文件；返回 truncated 与 nextOffset 供续读。相对路径基于工作目录；外部访问按当前权限模式处理。', {
     path: { type: 'string', description: '相对工作目录的路径或绝对路径' },
     offset: { type: 'integer', minimum: 0, description: '可选：起始字节偏移（默认 0；大文件续读时传上一次返回的 nextOffset）' },
     limit: { type: 'integer', minimum: 1, maximum: READ_FILE_MAX_BYTES, description: '可选：本次最多读取字节数（默认 200000，上限 200000）' },
@@ -616,6 +638,7 @@ function validateArguments(name, args) {
   }
   if (name === 'generate_image') boundedString(args.prompt, '图片描述', { max: 32_000 });
   if (name === 'list_directory' && args.path !== undefined) boundedString(args.path, '文件夹路径', { max: 4_096 });
+  if (name === 'scan_files') normalizeScanFilesArgs(args);
   if (name === 'web_search') {
     boundedString(args.query, '搜索词', { max: 2_000 });
     if (args.maxResults !== undefined) {
@@ -819,6 +842,7 @@ export async function planToolExecution(name, args, { workspace, approvalMode = 
   }
   if (restrictEdits && name === 'run_command') throw new HttpError(403, WORKSPACE_EDIT_ONLY_COMMAND_ERROR);
   if (restrictEdits && name === 'computer_act') throw new HttpError(403, WORKSPACE_EDIT_ONLY_COMPUTER_ERROR);
+  if (name === 'scan_files') return planScanFiles(args, { workspace, approvalMode });
   if (name === 'copy_to_workspace') return planCopyToWorkspace(args, { workspace, approvalMode, workspaceEditOnly: restrictEdits, externalError: WORKSPACE_EDIT_ONLY_ERROR });
   if (name === 'upload_file') return planUploadFile(args, { workspace, approvalMode, workspaceEditOnly: restrictEdits });
   if (name === 'scp_upload') return planScpUpload(args, { workspace, approvalMode, workspaceEditOnly: restrictEdits });
@@ -963,6 +987,7 @@ export function approvalSummary(name, args, plan = {}) {
   if (name === 'write_file') return `将${access.mustBeNew ? '新建' : '写入'} ${target}（${Buffer.byteLength(args.content, 'utf8')} 字节）${access.mustBeNew ? '；若文件已出现则停止，不能覆盖。' : '；同名普通文件会被替换。'}`;
   if (name === 'read_file') return `将读取文本文件：${target}。`;
   if (name === 'list_directory') return `将列出文件夹：${target}。`;
+  if (name === 'scan_files') return scanApprovalSummary(args, plan);
   if (name === 'run_command') return `在工作目录执行命令（可能访问其它目录）：${args.command}`;
   if (name === 'generate_image') return '将使用配置的图片模型生成图片。';
   if (name === 'ask_user') return `将向用户提问：${normalizeQuestionArgs(args).question}`;
@@ -1038,7 +1063,7 @@ async function readWorkspaceFileSegment(root, args, access = {}) {
 
     if (stat.size === 0) {
       await workspacePath(root, requested, { ...access, expectedPath: resolved.absolute });
-      return { path: resolved.relative, content: '', truncated: false, offset: 0, bytesRead: 0, totalBytes: 0, nextOffset: null };
+      return { path: resolved.relative, content: '', truncated: false, offset: 0, bytesRead: 0, totalBytes: 0, size: 0, nextOffset: null, timeZone: formatLocalTimeZone(), ...statTimestamps(stat) };
     }
 
     if (requestedOffset >= stat.size) {
@@ -1046,7 +1071,7 @@ async function readWorkspaceFileSegment(root, args, access = {}) {
       const { bytesRead: probeRead } = await file.read(probe, 0, probe.length, 0);
       if (probe.subarray(0, probeRead).includes(0)) throw new HttpError(415, '此预览仅支持 UTF-8 文本文件。');
       await workspacePath(root, requested, { ...access, expectedPath: resolved.absolute });
-      return { path: resolved.relative, content: '', truncated: false, offset: stat.size, bytesRead: 0, totalBytes: stat.size, nextOffset: null };
+      return { path: resolved.relative, content: '', truncated: false, offset: stat.size, bytesRead: 0, totalBytes: stat.size, size: stat.size, nextOffset: null, timeZone: formatLocalTimeZone(), ...statTimestamps(stat) };
     }
 
     let actualOffset = requestedOffset;
@@ -1103,7 +1128,10 @@ async function readWorkspaceFileSegment(root, args, access = {}) {
       offset: actualOffset,
       bytesRead: bytes.length,
       totalBytes: stat.size,
+      size: stat.size,
       nextOffset: truncated ? nextPos : null,
+      timeZone: formatLocalTimeZone(),
+      ...statTimestamps(stat),
     };
   } finally {
     await file.close();
@@ -1161,6 +1189,7 @@ export async function executeTool(name, args, { workspace, signal, generateImage
     return runExternalSkill(skill, args, { workspace: root, signal, terminate: terminateTree });
   }
   await validateTool(name, args, workspace, effectiveAccess);
+  if (name === 'scan_files') return scanFiles(args, { workspace, signal, access: effectiveAccess });
   if (name === 'list_directory') return listDirectory(workspace, args.path ?? '.', effectiveAccess);
   if (name === 'read_file') return readWorkspaceFileSegment(workspace, args, effectiveAccess);
   if (name === 'write_file') {

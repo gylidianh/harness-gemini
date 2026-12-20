@@ -1304,7 +1304,7 @@ export function SettingsDrawer({
                             jsx('strong', { children: '允许' }),
                             jsx('span', {
                               children:
-                                '工作目录内 write_file / download_file；读取外部目录、copy_to_workspace、upload_file / scp_upload 与远程 HTTP MCP',
+                                '工作目录内 write_file / download_file；读取与 scan_files 扫描外部目录、copy_to_workspace、upload_file / scp_upload 与远程 HTTP MCP',
                             }),
                           ],
                         }),

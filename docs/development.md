@@ -1,6 +1,6 @@
 # 源码与开发
 
-对应 Harness Gemini 2.1.3。返回 [项目首页](../README.md)。
+对应 Harness Gemini 2.1.4。返回 [项目首页](../README.md)。
 
 ## 包含哪些内容
 
@@ -17,7 +17,7 @@ tools/           开发启动、校验与打包工具
 tests/           使用独立临时数据的服务测试
 ```
 
-运行模块与已发布的 2.1.3 程序归档逐文件核验一致；package.json 的构建脚本在打包时会被工具剔除，源码保留开发脚本。`SOURCE-MANIFEST.json` 保存发布源码的 SHA-256 与归档比对结果，不包含本机路径；依赖通过锁文件安装，`node_modules` 不入库。
+运行模块与已发布的 2.1.4 程序归档逐文件核验一致；package.json 的构建脚本在打包时会被工具剔除，源码保留开发脚本。`SOURCE-MANIFEST.json` 保存发布源码的 SHA-256 与归档比对结果，不包含本机路径；依赖通过锁文件安装，`node_modules` 不入库。
 
 前端源码在 `app/ui/`：从仓库根目录执行 `npm run build:ui --prefix app` 生成 `app/dist/`。
 
@@ -30,7 +30,7 @@ git clone https://github.com/gylidianh/harness-gemini.git
 cd harness-gemini
 ```
 
-`v1.3.10` 标签在源码上传前已发布，保持原样；已发布的 `v1.4.4`、`v2.1.1` 和本次 `v2.1.3` 标签都指向对应源码。
+`v1.3.10` 标签在源码上传前已发布，保持原样；已发布的 `v1.4.4`、`v2.1.1`、`v2.1.3` 和本次 `v2.1.4` 标签都指向对应源码。
 
 ## 环境与安装
 

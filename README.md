@@ -5,18 +5,18 @@ Windows 桌面 AI 工作台，在一个窗口中聊天、编程、生图和浏�
 [![版本](https://img.shields.io/github/v/release/gylidianh/harness-gemini)](https://github.com/gylidianh/harness-gemini/releases/latest)
 ![Windows x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078d4)
 
-**[下载 2.1.3 安装包](https://github.com/gylidianh/harness-gemini/releases/download/v2.1.3/Harness-Gemini-2.1.3-win-x64.exe)** · **[浏览源码](app/)** · [版本说明](CHANGELOG.md) · [使用指南](docs/usage.md) · [开发说明](docs/development.md) · [常见问题](docs/faq.md)
+**[下载 2.1.4 安装包](https://github.com/gylidianh/harness-gemini/releases/download/v2.1.4/Harness-Gemini-2.1.4-win-x64.exe)** · **[浏览源码](app/)** · [版本说明](CHANGELOG.md) · [使用指南](docs/usage.md) · [开发说明](docs/development.md) · [常见问题](docs/faq.md)
 
 ![Harness Gemini 1.4.4 主界面](docs/images/home-1.4.4.png)
 
-## 2.1.3 更新
+## 2.1.4 更新
 
-- 新增「仅在工作区编辑文件」独立开关（`workspaceEditOnly`，自 `2.1.2` 引入）：硬性禁止在工作目录之外编辑、新建、覆盖或下载文件（含符号链接），禁用 `run_command`、`computer_act`、非只读本地外置脚本 / stdio MCP 与外部文件撤回，完全访问模式下同样生效。
-- 明确「仅在工作区编辑文件」仅限制编辑/写入/下载，不限制读取桌面等外部目录（仍按审批模式执行）。
-- 新增只读导入与上传工具：`copy_to_workspace`（只读复制外部文件/文件夹到工作目录内）、`upload_file`（HTTP/HTTPS `POST`/`PUT` 单文件流式上传，敏感请求头自动脱敏）、`scp_upload`（系统 OpenSSH `scp` 密钥批处理模式上传文件或文件夹，不执行任意命令）。
-- 同步更新输入栏权限弹层、完全访问确认弹窗、工作区面板锁定提示条及「设置 → 工作区」规则说明。
+- 新增只读递归扫描工具 `scan_files`：无需执行命令行或扫描脚本即可递归扫描工作区、桌面及本地公盘，返回大小与修改时间（`mtimeMs`、`modifiedAt`、`modifiedLocal`、`timeZone`），支持按修改时间区间、后缀、关键词、深度筛选与排序（先排序后截断），自动跳过符号链接。
+- `list_directory` 与 `read_file` 补充返回文件大小与修改时间（`mtimeMs`、`modifiedAt`、`modifiedLocal`、`timeZone`）；`scan_files` 在「聊天」模式与「仅在工作区编辑文件」模式下同样可用。
+- 保留 `workspaceEditOnly` 全部硬性编辑边界：`run_command`、`computer_act`、外部 `write_file`/`download_file`、非只读本地外置脚本 / stdio MCP 与外部文件撤回继续禁止；`copy_to_workspace`、`upload_file`、`scp_upload` 保持可用。
+- 同步更新提示词、工具描述、权限弹层、完全访问确认弹窗及「设置 → 工作区」规则说明。
 
-详见 [2.1.3 发布说明](docs/releases/2.1.3.md)。
+详见 [2.1.4 发布说明](docs/releases/2.1.4.md)。
 
 ## 功能
 
@@ -90,7 +90,7 @@ Windows 桌面 AI 工作台，在一个窗口中聊天、编程、生图和浏�
 
 ## 源码范围
 
-[app/](app/) 包含 2.1.3 的桌面端、服务端、手机页和前端源码；[app/ui/](app/ui/) 可重新生成界面。自建中继见 [relay-server/](relay-server/)。
+[app/](app/) 包含 2.1.4 的桌面端、服务端、手机页和前端源码；[app/ui/](app/ui/) 可重新生成界面。自建中继见 [relay-server/](relay-server/)。
 
 ## 贡献
 

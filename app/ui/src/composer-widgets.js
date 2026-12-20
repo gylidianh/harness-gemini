@@ -227,7 +227,7 @@ export function PermissionModePicker({
   const triggerTooltip = [
     currentMode.description,
     workspaceEditOnly
-      ? '已开启「仅在工作区编辑文件」：禁止编辑或下载到工作目录外，仍可读取外部目录、复制到工作区与上传；停用 run_command / computer_act / 本地非只读脚本与 stdio MCP。'
+      ? '已开启「仅在工作区编辑文件」：禁止编辑或下载到工作目录外，仍可读取/扫描外部目录（scan_files）、复制到工作区与上传；停用 run_command / computer_act / 本地非只读脚本与 stdio MCP。'
       : '',
     hasRunning ? '切换从下一条请求生效。' : '',
   ]
@@ -360,7 +360,7 @@ export function PermissionModePicker({
                               jsx('strong', { children: '仅在工作区编辑文件' }),
                               jsx('small', {
                                 children:
-                                  '禁止编辑/下载到工作目录外，停用命令、键鼠及本地非只读脚本/MCP；仍可读取外部目录、复制到工作区及上传。',
+                                  '禁止编辑/下载到工作目录外，停用命令、键鼠及本地非只读脚本/MCP；仍可读取/扫描外部目录、复制到工作区及上传。',
                               }),
                             ],
                           }),
@@ -421,7 +421,7 @@ export function PermissionModePicker({
                 jsx('h2', { id: dialogTitleId, children: '启用完全访问权限？' }),
                 jsx('p', {
                   children: workspaceEditOnly
-                    ? '模型可自动读取任意位置文件、在当前工作目录内新建/修改/下载文件、复制到工作区、上传到服务器，并搜索和读取公开网页，不再逐项请求批准。'
+                    ? '模型可自动读取与扫描任意位置文件、在当前工作目录内新建/修改/下载文件、复制到工作区、上传到服务器，并搜索和读取公开网页，不再逐项请求批准。'
                     : '模型可自动读取、修改任意位置的文件，运行命令（包括联网），搜索和读取公开网页，并下载文件，不再逐项请求批准。',
                 }),
                 workspaceEditOnly &&
@@ -431,7 +431,7 @@ export function PermissionModePicker({
                       jsx(WorkspaceLockIcon, { size: 15 }),
                       jsx('span', {
                         children:
-                          '已开启「仅在工作区编辑文件」：工作目录外的文件写入/下载、run_command、computer_act 及本地非只读脚本/stdio MCP 仍将被硬性禁止；读取外部目录、copy_to_workspace 与 upload_file / scp_upload 仍可用。',
+                          '已开启「仅在工作区编辑文件」：工作目录外的文件写入/下载、run_command、computer_act 及本地非只读脚本/stdio MCP 仍将被硬性禁止；读取外部目录、scan_files、copy_to_workspace 与 upload_file / scp_upload 仍可用。',
                       }),
                     ],
                   }),
