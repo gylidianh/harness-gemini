@@ -1,6 +1,6 @@
 # 使用指南
 
-适用于 Harness Gemini 2.1.4。返回 [项目首页](../README.md) · [常见问题](faq.md)
+适用于 Harness Gemini 2.1.5。返回 [项目首页](../README.md) · [常见问题](faq.md)
 
 ## 安装与升级
 
@@ -12,18 +12,18 @@
 
 ### 校验安装包
 
-2.1.4 文件名：`Harness-Gemini-2.1.4-win-x64.exe`。
+2.1.5 文件名：`Harness-Gemini-2.1.5-win-x64.exe`。
 
 在文件所在目录打开 PowerShell，执行：
 
 ```powershell
-Get-FileHash .\Harness-Gemini-2.1.4-win-x64.exe -Algorithm SHA256
+Get-FileHash .\Harness-Gemini-2.1.5-win-x64.exe -Algorithm SHA256
 ```
 
-2.1.4 的 SHA-256 为：
+2.1.5 的 SHA-256 为：
 
 ```text
-033574f2ffd89f98a1d24471f1627b3e078ce88dbb072cf24a461c5f7c030f12
+f63e130778afd69a78e7d560fd97d887c77b257ff1613fcc35aeb3e71b242faa
 ```
 
 其他版本请使用对应 Release 附带的 `SHA256SUMS.txt`，不要混用不同版本的校验值。

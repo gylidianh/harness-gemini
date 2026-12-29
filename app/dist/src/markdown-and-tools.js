@@ -959,6 +959,11 @@ export const TOOL_DISPLAY_NAMES = {
   edit_file: '修改文件',
   list_files: '查看目录',
   list_directory: '查看目录',
+  scan_files: '扫描本地目录',
+  ssh_scan_files: '扫描远程目录 (SSH/SFTP)',
+  copy_to_workspace: '复制到工作区',
+  upload_file: '上传文件 (HTTP)',
+  scp_upload: '上传到服务器 (SCP)',
   search_files: '搜索文件',
   search_text: '搜索内容',
   run_command: '执行命令',
@@ -1001,7 +1006,15 @@ function SubagentStepItem({ step }) {
       jsx('span', {
         className: 'subagent-step-detail',
         children:
-          step.args?.path || step.args?.command || step.args?.query || step.args?.url || '',
+          step.args?.path ||
+          step.args?.command ||
+          step.args?.query ||
+          step.args?.url ||
+          (step.args?.host
+            ? `${step.args.user ? `${step.args.user}@` : ''}${step.args.host}:${step.args.remotePath || '.'}`
+            : '') ||
+          step.args?.source ||
+          '',
       }),
       jsx('span', {
         className: `subagent-step-state ${step.status}`,
@@ -1231,7 +1244,7 @@ export function ToolCallCard({
                 ? Earth
                 : /command|shell|terminal|bash/.test(tool.name || '')
                   ? SquareTerminal
-                  : /search|list/.test(tool.name || '')
+                  : /search|list|scan/.test(tool.name || '')
                     ? FolderSearch
                     : FileCodeCorner;
 
@@ -1243,6 +1256,12 @@ export function ToolCallCard({
         args.path ||
         args.query ||
         args.url ||
+        (args.host
+          ? `${args.user ? `${args.user}@` : ''}${args.host}:${args.remotePath || '.'}`
+          : '') ||
+        (args.source
+          ? `${args.source}${args.destination ? ` → ${args.destination}` : ''}`
+          : '') ||
         (args.action
           ? `${args.action}${args.ref ? ` ${args.ref}` : ''}${args.text ? ` ${String(args.text).slice(0, 60)}` : ''}`
           : '');

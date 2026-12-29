@@ -1,8 +1,8 @@
 {
-  "version": "2.1.4",
-  "release": "https://github.com/gylidianh/harness-gemini/releases/tag/v2.1.4",
-  "installerSha256": "033574f2ffd89f98a1d24471f1627b3e078ce88dbb072cf24a461c5f7c030f12",
-  "appArchiveSha256": "cc94b83d7ab45e9c882f683d613e716e0d1df561fa087ce8dc69d8ae9b5fc24d",
+  "version": "2.1.5",
+  "release": "https://github.com/gylidianh/harness-gemini/releases/tag/v2.1.5",
+  "installerSha256": "f63e130778afd69a78e7d560fd97d887c77b257ff1613fcc35aeb3e71b242faa",
+  "appArchiveSha256": "ba24d05540756f4eef31108c49ebd0e0446bad3dadc07c8d43897cb396c510e2",
   "scope": "Desktop, server, shared modules, complete editable UI, generated assets, remote/relay pages and licenses",
   "excluded": [
     "node_modules",
@@ -675,7 +675,7 @@
     },
     {
       "path": "app/dist/src/composer-widgets.js",
-      "archiveSha256": "8aabe279669908c6b39fe1c1e7b431299061b131269052e33dc90e9c28ba140d",
+      "archiveSha256": "6f88fe3f5919c34527bce0b400c58bda059e88f9f9f74b34424f5df46a591af5",
       "comparison": "byte-identical"
     },
     {
@@ -685,7 +685,7 @@
     },
     {
       "path": "app/dist/src/markdown-and-tools.js",
-      "archiveSha256": "2ed9bb4498a6d29a3ca38c974cc0e0be21bff7a5e59e15d14733fe8354f35fa3",
+      "archiveSha256": "7d1076cb39d7842a3cd1ab756990e71732d5e195f61f0f107d213ffcde5a6952",
       "comparison": "byte-identical"
     },
     {
@@ -705,7 +705,7 @@
     },
     {
       "path": "app/dist/src/settings-drawer.js",
-      "archiveSha256": "5a93ad416f96fe50eb2fb564e361d9ea73aa1510b2c7b983fa31ebcaa28c2845",
+      "archiveSha256": "9961d25dc8adfb5fabc1b60d4ad85e552d3ffd6341a7c14ac6f036b4319c457a",
       "comparison": "byte-identical"
     },
     {
@@ -820,7 +820,7 @@
     },
     {
       "path": "app/server/app.mjs",
-      "archiveSha256": "411c5bf3b507f1121ff45ad134a794dcc329b2eefde401f2fdab80f162f0f534",
+      "archiveSha256": "2e301615dbe5b8901066b51420548aa079d4b50e7206c832b11214593aeb7c8e",
       "comparison": "byte-identical"
     },
     {
@@ -1055,7 +1055,7 @@
     },
     {
       "path": "app/server/scan-files.mjs",
-      "archiveSha256": "81b8de77e107e81b7e104b76bffa06f3ea23ee9ff24790d6ea400c748fa5d1a7",
+      "archiveSha256": "d67ab4ddd036ab533f4d8267b6adf04642425072e7cba73806ecb99343671ae4",
       "comparison": "byte-identical"
     },
     {
@@ -1069,13 +1069,18 @@
       "comparison": "byte-identical"
     },
     {
+      "path": "app/server/ssh-scan.mjs",
+      "archiveSha256": "9e32da2e227c3616c6410fbce3297d7ea49406a0675e6d2fe79b92b583de02c2",
+      "comparison": "byte-identical"
+    },
+    {
       "path": "app/server/store.mjs",
       "archiveSha256": "2f5b1dabdf1824194a7f1db65fb233f6da1bbbe9b5de399eef9c14aa6fef5783",
       "comparison": "byte-identical"
     },
     {
       "path": "app/server/subagent.mjs",
-      "archiveSha256": "896af4a2501828b58f7f4df04fb2882958fda990b1750bdf2681685420a7aac2",
+      "archiveSha256": "a9241687a78e5968a84ba0b19760ea748611ed6a61804af55bf20d3a9ddba666",
       "comparison": "byte-identical"
     },
     {
@@ -1100,7 +1105,7 @@
     },
     {
       "path": "app/server/tools.mjs",
-      "archiveSha256": "a003ecd5f016b8983e71c66ae53183d0081d7ca10e8773896dd4933340fdfb45",
+      "archiveSha256": "dbe0e3e240b646583a1b4a61fbcaeee4d254372b1808a5604a02ba2ab2b5ec43",
       "comparison": "byte-identical"
     },
     {
@@ -1837,8 +1842,8 @@
     },
     {
       "path": "app/dist/src/composer-widgets.js",
-      "bytes": 64738,
-      "sha256": "8aabe279669908c6b39fe1c1e7b431299061b131269052e33dc90e9c28ba140d"
+      "bytes": 64805,
+      "sha256": "6f88fe3f5919c34527bce0b400c58bda059e88f9f9f74b34424f5df46a591af5"
     },
     {
       "path": "app/dist/src/main.js",
@@ -1847,8 +1852,8 @@
     },
     {
       "path": "app/dist/src/markdown-and-tools.js",
-      "bytes": 73482,
-      "sha256": "2ed9bb4498a6d29a3ca38c974cc0e0be21bff7a5e59e15d14733fe8354f35fa3"
+      "bytes": 74174,
+      "sha256": "7d1076cb39d7842a3cd1ab756990e71732d5e195f61f0f107d213ffcde5a6952"
     },
     {
       "path": "app/dist/src/model-utils.js",
@@ -1867,8 +1872,8 @@
     },
     {
       "path": "app/dist/src/settings-drawer.js",
-      "bytes": 70349,
-      "sha256": "5a93ad416f96fe50eb2fb564e361d9ea73aa1510b2c7b983fa31ebcaa28c2845"
+      "bytes": 70395,
+      "sha256": "9961d25dc8adfb5fabc1b60d4ad85e552d3ffd6341a7c14ac6f036b4319c457a"
     },
     {
       "path": "app/dist/src/themes.js",
@@ -1968,12 +1973,12 @@
     {
       "path": "app/package-lock.json",
       "bytes": 112161,
-      "sha256": "bb048a53410ca4839478aebe70a038ccaa07697fdd097bd6fa0e3eceea82cff4"
+      "sha256": "05d1096406207d9c185213e229e96a316b824468ec619d2ab6876ccf1962cee6"
     },
     {
       "path": "app/package.json",
       "bytes": 889,
-      "sha256": "ff982dd360d84baf549a11330c77c1fe76467217445070914422af6deba3a767"
+      "sha256": "5817a472ebd3f420e92d61eb0b0758406b6c546247a797b022d2f91e91b2c704"
     },
     {
       "path": "app/remote/device-store.mjs",
@@ -1992,8 +1997,8 @@
     },
     {
       "path": "app/server/app.mjs",
-      "bytes": 211259,
-      "sha256": "411c5bf3b507f1121ff45ad134a794dcc329b2eefde401f2fdab80f162f0f534"
+      "bytes": 212442,
+      "sha256": "2e301615dbe5b8901066b51420548aa079d4b50e7206c832b11214593aeb7c8e"
     },
     {
       "path": "app/server/assistant-persona.mjs",
@@ -2227,8 +2232,8 @@
     },
     {
       "path": "app/server/scan-files.mjs",
-      "bytes": 15140,
-      "sha256": "81b8de77e107e81b7e104b76bffa06f3ea23ee9ff24790d6ea400c748fa5d1a7"
+      "bytes": 15161,
+      "sha256": "d67ab4ddd036ab533f4d8267b6adf04642425072e7cba73806ecb99343671ae4"
     },
     {
       "path": "app/server/secret.mjs",
@@ -2241,14 +2246,19 @@
       "sha256": "7bb8514ef5f05b1c6c306d5443d57e3643cf32a8be4800b2c14f0f37d0945d0c"
     },
     {
+      "path": "app/server/ssh-scan.mjs",
+      "bytes": 38984,
+      "sha256": "9e32da2e227c3616c6410fbce3297d7ea49406a0675e6d2fe79b92b583de02c2"
+    },
+    {
       "path": "app/server/store.mjs",
       "bytes": 78752,
       "sha256": "2f5b1dabdf1824194a7f1db65fb233f6da1bbbe9b5de399eef9c14aa6fef5783"
     },
     {
       "path": "app/server/subagent.mjs",
-      "bytes": 46417,
-      "sha256": "896af4a2501828b58f7f4df04fb2882958fda990b1750bdf2681685420a7aac2"
+      "bytes": 46570,
+      "sha256": "a9241687a78e5968a84ba0b19760ea748611ed6a61804af55bf20d3a9ddba666"
     },
     {
       "path": "app/server/team-configurations.mjs",
@@ -2272,8 +2282,8 @@
     },
     {
       "path": "app/server/tools.mjs",
-      "bytes": 103525,
-      "sha256": "a003ecd5f016b8983e71c66ae53183d0081d7ca10e8773896dd4933340fdfb45"
+      "bytes": 107136,
+      "sha256": "dbe0e3e240b646583a1b4a61fbcaeee4d254372b1808a5604a02ba2ab2b5ec43"
     },
     {
       "path": "app/server/transfer-tools.mjs",
@@ -2837,8 +2847,8 @@
     },
     {
       "path": "app/ui/src/composer-widgets.js",
-      "bytes": 64746,
-      "sha256": "def069cdf4404f45c4586ac334a1556c2fc55e39262047a8e2d3a0edb3a00b71"
+      "bytes": 64813,
+      "sha256": "0fb3e2a96f5f826a38b2a75d4cf47314c27d26ae1a3ebb8fb558a7a6c0c2ccfc"
     },
     {
       "path": "app/ui/src/main.js",
@@ -2847,8 +2857,8 @@
     },
     {
       "path": "app/ui/src/markdown-and-tools.js",
-      "bytes": 73498,
-      "sha256": "07169738264f1d5c73fe4b5dd2812899e323e45a0a8cf78aae3b6bd5da602eda"
+      "bytes": 74190,
+      "sha256": "ad59bee7bcbf50349a495a1ede3b112dc87af52a93b17ab2422711ddf6275bb2"
     },
     {
       "path": "app/ui/src/model-utils.js",
@@ -2867,8 +2877,8 @@
     },
     {
       "path": "app/ui/src/settings-drawer.js",
-      "bytes": 70381,
-      "sha256": "6d11eec320a26ec21a5d187d145a377545099101383bb399158626ecd87ea79a"
+      "bytes": 70427,
+      "sha256": "978c0e426b5ccb7cb1f0057828b8f48abf541f5f66bf1b975acc61bb87e6cb42"
     },
     {
       "path": "app/ui/src/themes.js",

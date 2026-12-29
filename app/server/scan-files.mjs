@@ -55,7 +55,7 @@ export function statTimestamps(stat) {
   };
 }
 
-function parseTimeBound(value, label, { endOfDay = false } = {}) {
+export function parseTimeBound(value, label, { endOfDay = false } = {}) {
   if (value === undefined || value === null || value === '') return null;
   if (typeof value === 'number') {
     if (!Number.isFinite(value) || value < 0) throw new HttpError(400, `${label} 必须是有效的 ISO 时间字符串或非负毫秒时间戳。`);
@@ -178,7 +178,7 @@ function displayEntryPath(workspaceRoot, absolute) {
     : absolute;
 }
 
-function matchesFilter(entry, filter, needleLower, matchFullRel) {
+export function matchesFilter(entry, filter, needleLower, matchFullRel) {
   if (entry.type === 'directory' && !filter.includeDirectories) return false;
   if (filter.extensions) {
     if (entry.type !== 'file') return false;
@@ -194,7 +194,7 @@ function matchesFilter(entry, filter, needleLower, matchFullRel) {
   return true;
 }
 
-function compareEntries(left, right, sortBy, sortOrder) {
+export function compareEntries(left, right, sortBy, sortOrder) {
   const dir = sortOrder === 'asc' ? 1 : -1;
   let delta = 0;
   if (sortBy === 'modified') {

@@ -1,5 +1,13 @@
 # 更新记录
 
+## 2.1.5
+
+- 新增内置只读 SSH/SFTP 远程目录扫描工具 `ssh_scan_files`：通过系统 OpenSSH `ssh -T -s sftp` 以纯二进制 SFTP v3 只读协议登录远程服务器/云盘递归扫描现有文件清单，返回相对路径、远程完整路径、类型、大小与修改时间（`mtimeMs`、`modifiedAt`、`modifiedLocal`、`timeZone`），支持深度、后缀、关键词、修改时间区间筛选与先排序后截断，自动跳过符号链接。
+- 严格只读且不执行远程 shell 命令，强制 `BatchMode=yes` 与 `StrictHostKeyChecking=yes`；在「仅在工作区编辑文件」与只读「聊天」模式下均可用。
+- 保持 `workspaceEditOnly` 全部硬性边界：严禁外部写入/下载、`run_command`、`computer_act`、非只读本地外置脚本 / stdio MCP 及外部文件撤回。
+- 同步更新系统提示词、工具描述、前端工具卡片展示（名称/图标/主机路径摘要）、权限弹层、完全访问确认弹窗及「设置 → 工作区」规则说明。
+- 同步发布安装包、源码和校验文件。详见 [发布说明](docs/releases/2.1.5.md)。
+
 ## 2.1.4
 
 - 新增内置只读递归扫描工具 `scan_files`：无需执行命令行或扫描脚本，即可递归扫描本地工作目录、桌面或公盘，返回大小与修改时间（`mtimeMs`、`modifiedAt`、`modifiedLocal`、`timeZone`），支持按修改时间区间、文件后缀、关键词与深度筛选，先排序后按 `maxResults` 截断，并自动跳过符号链接与单条目权限报错。

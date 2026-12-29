@@ -64,6 +64,12 @@ import {
   scanFiles,
   statTimestamps,
 } from './scan-files.mjs';
+import {
+  executeSshScanFiles,
+  normalizeSshScanArgs,
+  planSshScanFiles,
+  sshScanApprovalSummary,
+} from './ssh-scan.mjs';
 
 /** How long a kill is given to report back before the direct process is killed as a fallback. */
 const KILL_TIMEOUT_MS = 10_000;
@@ -397,7 +403,7 @@ export const AGENT_TOOLS = [
     fields: { type: 'object', description: '可选：multipart 附加文本表单字段', additionalProperties: { type: 'string' } },
     timeoutMs: { type: 'integer', minimum: 1000, maximum: 300000, description: '最长上传时间（毫秒），默认 120000' },
   }, ['url', 'path']),
-  functionTool('scp_upload', '通过系统 OpenSSH scp（默认 SFTP 协议）以只读批处理模式将本地文件或文件夹上传到远程服务器；即使开启「仅在工作区编辑文件」也可用，不执行任意命令。仅支持 SSH 密钥免密认证（-B）并强制 StrictHostKeyChecking=yes（不支持交互输入密码）。', {
+  functionTool('scp_upload', '通过系统 OpenSSH scp（默认 SFTP 协议）以只读批处理模式将本地文件或文件夹上传到远程服务器；即使开启「仅在工作区编辑文件」也可用，不执行任意命令。仅支持 SSH 密钥免密认证（-B）并强制 StrictHostKeyChecking=yes（不支持交互输入密码）。扫描或获取远程服务器/云盘现有文件清单请使用 ssh_scan_files。', {
     source: { type: 'string', description: '待上传的本地文件或文件夹路径（相对工作目录或绝对路径，只读访问）' },
     host: { type: 'string', description: '服务器域名、IPv4 或 IPv6 地址' },
     remotePath: { type: 'string', description: '服务器上的目标路径（例如 /data/uploads/ 或 ~/backup/）' },
@@ -406,6 +412,24 @@ export const AGENT_TOOLS = [
     identityFile: { type: 'string', description: '可选：本地 SSH 私钥文件路径' },
     timeoutMs: { type: 'integer', minimum: 1000, maximum: 300000, description: '最长上传时间（毫秒），默认 120000' },
   }, ['source', 'host', 'remotePath']),
+  functionTool('ssh_scan_files', '通过系统 OpenSSH SSH/SFTP 子系统（ssh -T -s sftp）以只读非交互模式登录远程服务器/云盘并递归扫描目录，返回现有文件（可选含目录）的相对路径、远程完整路径、大小与修改时间（mtimeMs、modifiedAt UTC ISO、modifiedLocal 本机时间及 timeZone），支持按深度、后缀、文件名/路径关键词、修改时间区间筛选与排序；即使开启「仅在工作区编辑文件」也可用。严格只读，不执行任何远程 shell 命令，跳过符号链接；仅支持 SSH 密钥免密认证（BatchMode=yes）并强制 StrictHostKeyChecking=yes（不支持交互输入密码）。', {
+    host: { type: 'string', description: '服务器域名、~/.ssh/config 主机别名、IPv4 或 IPv6 地址' },
+    remotePath: { type: 'string', description: '要扫描的远程目录路径（例如 /data/cloud、~/uploads 或 . 表示默认主目录），默认 .' },
+    user: { type: 'string', description: '可选：SSH 登录用户名' },
+    port: { type: 'integer', minimum: 1, maximum: 65535, description: '可选：SSH 端口，默认 22' },
+    identityFile: { type: 'string', description: '可选：本地 SSH 私钥文件路径（支持相对工作目录、绝对路径或 ~/...）' },
+    maxDepth: { type: 'integer', minimum: 0, maximum: 16, description: '递归深度（0 表示仅列出远程目录直接子项），默认 6，上限 16' },
+    maxResults: { type: 'integer', minimum: 1, maximum: 2000, description: '最多返回的匹配条目数（先排序后截断），默认 500，上限 2000' },
+    maxVisited: { type: 'integer', minimum: 1, maximum: 50000, description: '最多检查的远程目录条目总数上限，默认 20000，上限 50000' },
+    includeDirectories: { type: 'boolean', description: '是否在结果中包含远程文件夹本身，默认 false' },
+    extensions: { type: 'array', maxItems: 32, items: { type: 'string' }, description: '可选：按文件后缀筛选，例如 ["pdf", ".xlsx", "docx"]' },
+    nameContains: { type: 'string', description: '可选：按文件名（或含 / 的相对路径）不区分大小写包含匹配' },
+    modifiedAfter: { type: 'string', description: '可选：修改时间下限（含），支持 YYYY-MM-DD（本机 00:00:00）、ISO 8601 或毫秒时间戳' },
+    modifiedBefore: { type: 'string', description: '可选：修改时间上限（含），支持 YYYY-MM-DD（本机 23:59:59.999）、ISO 8601 或毫秒时间戳' },
+    sortBy: { type: 'string', enum: ['modified', 'name', 'size'], description: '排序字段，默认 modified' },
+    sortOrder: { type: 'string', enum: ['asc', 'desc'], description: '排序方向（modified/size 默认 desc，name 默认 asc）' },
+    timeoutMs: { type: 'integer', minimum: 1000, maximum: 300000, description: '最长扫描时间（毫秒），默认 60000；扫描中途超时会返回已扫描到的部分结果并标记 timedOut: true' },
+  }, ['host']),
   functionTool('browser_open', '显式展开应用右侧的内置浏览器面板，可打开网页供用户查看；仅在用户要求显示页面时使用。只返回地址和标题，不返回网页正文；需要正文请接着调用 browser_page_content。不带 url 时只打开面板。', { url: { type: 'string', description: '要打开的公开网址；省略则只打开面板' } }),
   functionTool('browser_navigate', '在内置浏览器中后台打开网址，等页面加载完成后返回标题、最终地址和渲染后的页面文字，其中可包含 JavaScript 动态生成的内容。不会展开右侧面板或恢复应用窗口；用户要求显示页面时另用 browser_open。网页需要 JavaScript 渲染时用它；普通静态网页用 fetch_url 更快。内置浏览器不会登录、不绕过验证码，也不共享用户在其他浏览器中的登录状态。', { url: { type: 'string', description: '要打开的公开网址' }, maxChars: { type: 'integer', minimum: 1000, maximum: 100000, description: '正文字符上限，默认20000' }, timeoutMs: { type: 'integer', minimum: 5000, maximum: 60000, description: '等待页面加载的最长时间，默认45000毫秒' } }, ['url']),
   functionTool('browser_snapshot', '后台读取内置浏览器当前页面的可交互元素，不展开面板或恢复应用窗口；每个元素带有 ref、角色、名称和位置（包括可视区域外的元素，标记 inViewport:false，操作时会自动滚动），以及页面尺寸和滚动位置。点击、输入前先用它拿到 ref；页面变化后 ref 会失效，需要重新读取。只返回结构化信息，不返回页面正文。', { timeoutMs: { type: 'integer', minimum: 1000, maximum: 60000, description: '等待页面加载的最长时间，默认20000毫秒' } }),
@@ -659,6 +683,7 @@ function validateArguments(name, args) {
   if (name === 'copy_to_workspace') normalizeCopyArgs(args);
   if (name === 'upload_file') normalizeUploadArgs(args);
   if (name === 'scp_upload') normalizeScpUploadArgs(args);
+  if (name === 'ssh_scan_files') normalizeSshScanArgs(args);
   if (name === 'ask_user') normalizeQuestionArgs(args);
   if (name === 'update_tasks') normalizeTaskList(args);
   // The prompt travels straight into a child model request, so it is bounded here like any
@@ -846,6 +871,7 @@ export async function planToolExecution(name, args, { workspace, approvalMode = 
   if (name === 'copy_to_workspace') return planCopyToWorkspace(args, { workspace, approvalMode, workspaceEditOnly: restrictEdits, externalError: WORKSPACE_EDIT_ONLY_ERROR });
   if (name === 'upload_file') return planUploadFile(args, { workspace, approvalMode, workspaceEditOnly: restrictEdits });
   if (name === 'scp_upload') return planScpUpload(args, { workspace, approvalMode, workspaceEditOnly: restrictEdits });
+  if (name === 'ssh_scan_files') return planSshScanFiles(args, { workspace, approvalMode, workspaceEditOnly: restrictEdits });
   const validateAccess = restrictEdits && (name === 'write_file' || name === 'download_file')
     ? { allowExternal: false, workspaceEditOnly: true, externalError: name === 'download_file' ? WORKSPACE_EDIT_ONLY_DOWNLOAD_ERROR : WORKSPACE_EDIT_ONLY_ERROR }
     : { allowExternal: true };
@@ -1009,6 +1035,7 @@ export function approvalSummary(name, args, plan = {}) {
   if (name === 'copy_to_workspace') return copyApprovalSummary(args, plan);
   if (name === 'upload_file') return uploadApprovalSummary(args, plan);
   if (name === 'scp_upload') return scpApprovalSummary(args, plan);
+  if (name === 'ssh_scan_files') return sshScanApprovalSummary(args, plan);
   if (name === 'browser_navigate') return `将在内置浏览器中后台打开：${browserAddress(args.url)}；不展开面板或恢复应用窗口。`;
   if (name === 'browser_open') return args.url === undefined ? '将显式展开内置浏览器面板。' : `将显式展开内置浏览器面板并打开：${browserAddress(args.url)}，请求向用户展示页面。`;
   if (name === 'browser_page_content') return '将在后台读取内置浏览器当前页面渲染后的文字，不展开面板或恢复窗口。';
@@ -1220,6 +1247,7 @@ export async function executeTool(name, args, { workspace, signal, generateImage
   if (name === 'copy_to_workspace') return executeCopyToWorkspace(args, { workspace, signal, access: effectiveAccess, fileChanges, externalError: WORKSPACE_EDIT_ONLY_ERROR });
   if (name === 'upload_file') return executeUploadFile(args, { workspace, signal, access: effectiveAccess, onProgress });
   if (name === 'scp_upload') return executeScpUpload(args, { workspace, signal, access: effectiveAccess, terminate: terminateTree });
+  if (name === 'ssh_scan_files') return executeSshScanFiles(args, { workspace, signal, access: effectiveAccess, terminate: terminateTree });
   if (name === 'download_file') {
     // 1.4.5: a download is a file change as well; an overwritten file keeps its old content.
     let changeToken = null;
