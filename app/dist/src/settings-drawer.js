@@ -1271,7 +1271,7 @@ export function SettingsDrawer({
                             }),
                             jsx('small', {
                               children:
-                                '严格禁止在当前会话工作目录之外创建、修改、覆盖或下载文件；仍可读取外部目录、复制到工作区或上传，即使在「完全访问权限」下依然强制生效。',
+                                '严格禁止在本机当前会话工作目录之外创建、修改、覆盖或下载文件；不限制读取本机外部目录或修改云端/远程服务器文件（SSH/SFTP、HTTP、远程 MCP），即使在「完全访问权限」下本地保护依然强制生效。',
                             }),
                           ],
                         }),
@@ -1304,7 +1304,7 @@ export function SettingsDrawer({
                             jsx('strong', { children: '允许' }),
                             jsx('span', {
                               children:
-                                '工作目录内 write_file / download_file；读取与 scan_files 扫描外部目录、ssh_scan_files 远程 SSH/SFTP 只读扫描、copy_to_workspace、upload_file / scp_upload 与远程 HTTP MCP',
+                                '本地工作区内 write_file / download_file / copy_to_workspace / ssh_download；读取与 scan_files 扫描本机外部目录；云端/远程不限制读写与修改（ssh_scan_files / ssh_manage_files / ssh_run_command / scp_upload / upload_file / 远程 HTTP MCP，支持在审批卡片安全输入 SSH 登录与 sudo 提权密码并可选本会话内存记住）',
                             }),
                           ],
                         }),
@@ -1314,7 +1314,7 @@ export function SettingsDrawer({
                             jsx('strong', { children: '禁止' }),
                             jsx('span', {
                               children:
-                                '外部路径及符号链接写入/下载、run_command、computer_act、非只读本地脚本与 stdio MCP、外部文件撤回',
+                                '本机外部路径及符号链接写入/下载、本机 run_command、computer_act、非只读本地脚本与 stdio MCP、本机外部文件撤回、SSH 回环连接本机',
                             }),
                           ],
                         }),

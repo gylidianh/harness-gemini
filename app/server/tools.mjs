@@ -70,6 +70,22 @@ import {
   planSshScanFiles,
   sshScanApprovalSummary,
 } from './ssh-scan.mjs';
+import {
+  executeSshDownload,
+  executeSshManageFiles,
+  executeSshRunCommand,
+  normalizeSshDownloadArgs,
+  normalizeSshManageArgs,
+  normalizeSshRunCommandArgs,
+  planSshDownload,
+  planSshManageFiles,
+  planSshRunCommand,
+  sshDownloadApprovalSummary,
+  sshManageApprovalSummary,
+  sshRunCommandApprovalSummary,
+  WORKSPACE_EDIT_ONLY_LOOPBACK_ERROR,
+} from './ssh-cloud.mjs';
+export { WORKSPACE_EDIT_ONLY_LOOPBACK_ERROR };
 
 /** How long a kill is given to report back before the direct process is killed as a fallback. */
 const KILL_TIMEOUT_MS = 10_000;
@@ -403,7 +419,7 @@ export const AGENT_TOOLS = [
     fields: { type: 'object', description: '可选：multipart 附加文本表单字段', additionalProperties: { type: 'string' } },
     timeoutMs: { type: 'integer', minimum: 1000, maximum: 300000, description: '最长上传时间（毫秒），默认 120000' },
   }, ['url', 'path']),
-  functionTool('scp_upload', '通过系统 OpenSSH scp（默认 SFTP 协议）以只读批处理模式将本地文件或文件夹上传到远程服务器；即使开启「仅在工作区编辑文件」也可用，不执行任意命令。仅支持 SSH 密钥免密认证（-B）并强制 StrictHostKeyChecking=yes（不支持交互输入密码）。扫描或获取远程服务器/云盘现有文件清单请使用 ssh_scan_files。', {
+  functionTool('scp_upload', '通过系统 OpenSSH scp（默认 SFTP 协议）将本地文件或文件夹只读上传到远程服务器；即使开启「仅在工作区编辑文件」也可用，不执行任意命令，且禁止回环连接本机地址。支持 SSH 免密密钥，也支持设置 passwordAuth: true 由用户在审批卡片的密码框中安全输入 SSH 登录密码或私钥口令（强制 StrictHostKeyChecking=yes）。扫描或获取远程服务器/云盘现有文件清单请使用 ssh_scan_files。', {
     source: { type: 'string', description: '待上传的本地文件或文件夹路径（相对工作目录或绝对路径，只读访问）' },
     host: { type: 'string', description: '服务器域名、IPv4 或 IPv6 地址' },
     remotePath: { type: 'string', description: '服务器上的目标路径（例如 /data/uploads/ 或 ~/backup/）' },
@@ -411,13 +427,15 @@ export const AGENT_TOOLS = [
     port: { type: 'integer', minimum: 1, maximum: 65535, description: '可选：SSH 端口，默认 22' },
     identityFile: { type: 'string', description: '可选：本地 SSH 私钥文件路径' },
     timeoutMs: { type: 'integer', minimum: 1000, maximum: 300000, description: '最长上传时间（毫秒），默认 120000' },
+    passwordAuth: { type: 'boolean', description: '可选：是否需要用户在审批卡片密码框中输入 SSH 登录密码或私钥口令，默认 false（切勿让用户在聊天中发密码）' },
   }, ['source', 'host', 'remotePath']),
-  functionTool('ssh_scan_files', '通过系统 OpenSSH SSH/SFTP 子系统（ssh -T -s sftp）以只读非交互模式登录远程服务器/云盘并递归扫描目录，返回现有文件（可选含目录）的相对路径、远程完整路径、大小与修改时间（mtimeMs、modifiedAt UTC ISO、modifiedLocal 本机时间及 timeZone），支持按深度、后缀、文件名/路径关键词、修改时间区间筛选与排序；即使开启「仅在工作区编辑文件」也可用。严格只读，不执行任何远程 shell 命令，跳过符号链接；仅支持 SSH 密钥免密认证（BatchMode=yes）并强制 StrictHostKeyChecking=yes（不支持交互输入密码）。', {
+  functionTool('ssh_scan_files', '通过系统 OpenSSH SSH/SFTP 子系统（ssh -T -s sftp）以只读方式登录远程服务器/云盘并递归扫描目录，返回现有文件（可选含目录）的相对路径、远程完整路径、大小与修改时间（mtimeMs、modifiedAt UTC ISO、modifiedLocal 本机时间及 timeZone），支持按深度、后缀、文件名/路径关键词、修改时间区间筛选与排序；即使开启「仅在工作区编辑文件」也可用。严格只读，不执行任何远程 shell 命令，跳过符号链接；支持免密密钥，也支持设置 passwordAuth: true 由用户在审批卡片密码框安全输入 SSH 登录密码/私钥口令（强制 StrictHostKeyChecking=yes）。', {
     host: { type: 'string', description: '服务器域名、~/.ssh/config 主机别名、IPv4 或 IPv6 地址' },
     remotePath: { type: 'string', description: '要扫描的远程目录路径（例如 /data/cloud、~/uploads 或 . 表示默认主目录），默认 .' },
     user: { type: 'string', description: '可选：SSH 登录用户名' },
     port: { type: 'integer', minimum: 1, maximum: 65535, description: '可选：SSH 端口，默认 22' },
     identityFile: { type: 'string', description: '可选：本地 SSH 私钥文件路径（支持相对工作目录、绝对路径或 ~/...）' },
+    passwordAuth: { type: 'boolean', description: '可选：是否需要用户在审批卡片密码框中输入 SSH 登录密码或私钥口令，默认 false' },
     maxDepth: { type: 'integer', minimum: 0, maximum: 16, description: '递归深度（0 表示仅列出远程目录直接子项），默认 6，上限 16' },
     maxResults: { type: 'integer', minimum: 1, maximum: 2000, description: '最多返回的匹配条目数（先排序后截断），默认 500，上限 2000' },
     maxVisited: { type: 'integer', minimum: 1, maximum: 50000, description: '最多检查的远程目录条目总数上限，默认 20000，上限 50000' },
@@ -430,6 +448,44 @@ export const AGENT_TOOLS = [
     sortOrder: { type: 'string', enum: ['asc', 'desc'], description: '排序方向（modified/size 默认 desc，name 默认 asc）' },
     timeoutMs: { type: 'integer', minimum: 1000, maximum: 300000, description: '最长扫描时间（毫秒），默认 60000；扫描中途超时会返回已扫描到的部分结果并标记 timedOut: true' },
   }, ['host']),
+  functionTool('ssh_manage_files', '通过系统 OpenSSH SFTP 子系统（ssh -T -s sftp）直接读写或管理云端/远程服务器文件与目录：支持 read_file（分段读取远程 UTF-8 文本，上限 200 KB）、write_file（新建或覆盖远程文本文件，可自动创建父目录）、mkdir（创建远程目录，默认递归）、rename（重命名/移动远程文件或文件夹，可选覆盖）与 delete（删除远程文件、符号链接或目录，recursive: true 递归删除且不跟随符号链接）。开启「仅在工作区编辑文件」时不限制修改云端/远程文件（仅禁止回环连接本机地址），支持免密密钥与审批卡片安全输入 SSH 登录密码（passwordAuth: true），强制 StrictHostKeyChecking=yes。', {
+    action: { type: 'string', enum: ['read_file', 'write_file', 'mkdir', 'rename', 'delete'], description: '要执行的远程文件/目录操作' },
+    host: { type: 'string', description: '远程服务器域名、~/.ssh/config 主机别名、IPv4 或 IPv6 地址' },
+    remotePath: { type: 'string', description: '远程目标文件或目录路径（例如 /data/cloud/notes.md、~/uploads/new-dir）' },
+    user: { type: 'string', description: '可选：SSH 登录用户名' },
+    port: { type: 'integer', minimum: 1, maximum: 65535, description: '可选：SSH 端口，默认 22' },
+    identityFile: { type: 'string', description: '可选：本地 SSH 私钥文件路径（支持相对工作目录、绝对路径或 ~/...）' },
+    passwordAuth: { type: 'boolean', description: '可选：是否需要用户在审批卡片密码框中输入 SSH 登录密码或私钥口令，默认 false' },
+    content: { type: 'string', description: 'write_file 必填：要写入远程文件的 UTF-8 文本内容（上限 1000000 字符）' },
+    destinationPath: { type: 'string', description: 'rename 必填：重命名/移动后的远程目标路径' },
+    overwrite: { type: 'boolean', description: 'write_file 默认 true、rename 默认 false：是否允许覆盖远程已有同名文件' },
+    recursive: { type: 'boolean', description: 'mkdir 默认 true（自动创建父目录）；delete 默认 false（删除非空远程文件夹需显式设为 true）' },
+    mkdirParents: { type: 'boolean', description: 'write_file / rename 可选，默认 true：自动创建缺失的远程父目录' },
+    offset: { type: 'integer', minimum: 0, description: 'read_file 可选：起始字节偏移（默认 0）' },
+    limit: { type: 'integer', minimum: 1, maximum: READ_FILE_MAX_BYTES, description: 'read_file 可选：单次最多读取字节数（默认 200000，上限 200000）' },
+    timeoutMs: { type: 'integer', minimum: 1000, maximum: 300000, description: '最长操作时间（毫秒），默认 60000' },
+  }, ['action', 'host', 'remotePath']),
+  functionTool('ssh_download', '通过系统 OpenSSH SFTP 子系统将云端/远程服务器上的单个文件或整个文件夹（支持二进制与文本）下载到本地工作目录；开启「仅在工作区编辑文件」时可用，且本地保存路径始终严格锁定在当前本地工作目录内。默认不覆盖本地同名文件，跳过远程符号链接；上限 1000 个文件、单文件 100MB、总计 250MB。', {
+    host: { type: 'string', description: '远程服务器域名、~/.ssh/config 主机别名、IPv4 或 IPv6 地址' },
+    remotePath: { type: 'string', description: '远程源文件或文件夹路径（例如 /data/cloud/report.pdf 或 ~/backup/）' },
+    destination: { type: 'string', description: '本地目标子路径（开启仅在工作区编辑文件时必须位于当前本地工作目录内，例如 downloads/report.pdf）' },
+    user: { type: 'string', description: '可选：SSH 登录用户名' },
+    port: { type: 'integer', minimum: 1, maximum: 65535, description: '可选：SSH 端口，默认 22' },
+    identityFile: { type: 'string', description: '可选：本地 SSH 私钥文件路径' },
+    passwordAuth: { type: 'boolean', description: '可选：是否需要用户在审批卡片密码框中输入 SSH 登录密码或私钥口令，默认 false' },
+    overwrite: { type: 'boolean', description: '仅在需要覆盖本地已有同名文件时设为 true，默认 false' },
+    timeoutMs: { type: 'integer', minimum: 1000, maximum: 300000, description: '最长下载时间（毫秒），默认 120000' },
+  }, ['host', 'remotePath', 'destination']),
+  functionTool('ssh_run_command', '通过系统 OpenSSH ssh 在云端/远程服务器上直接执行命令（不执行任何本机 shell 命令，不修改本机文件）；开启「仅在工作区编辑文件」时不限制对云端/远程服务器执行命令（如 mv、cp、rm、mkdir、tar、unzip、chmod、systemctl、apt 等），但严格禁止回环连接本机地址（localhost/127.0.0.1/本机网卡 IP）。支持免密密钥与审批卡片安全输入 SSH 登录密码（passwordAuth: true），并支持 sudo 提权密码执行（设置 sudo: true，由用户在审批卡片安全密码框输入 sudo 密码，支持本会话临时记住、自动脱敏且不进入对话历史）。强制 StrictHostKeyChecking=yes 与 PermitLocalCommand=no。', {
+    host: { type: 'string', description: '远程服务器域名、~/.ssh/config 主机别名、IPv4 或 IPv6 地址' },
+    command: { type: 'string', description: '要在远程/云端服务器上执行的完整命令' },
+    user: { type: 'string', description: '可选：SSH 登录用户名' },
+    port: { type: 'integer', minimum: 1, maximum: 65535, description: '可选：SSH 端口，默认 22' },
+    identityFile: { type: 'string', description: '可选：本地 SSH 私钥文件路径' },
+    sudo: { type: 'boolean', description: '可选：是否以 sudo 提权执行该远程命令（默认 false）。设为 true 时，若远端需要 sudo 密码且本会话尚未记住，会在审批卡片弹出安全密码框供用户输入（免密可留空批准）；切勿让用户在聊天消息中发送明文密码' },
+    passwordAuth: { type: 'boolean', description: '可选：是否需要用户在审批卡片密码框中输入 SSH 登录密码或私钥口令，默认 false' },
+    timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: '最长运行时间（毫秒），默认 60000，上限 600000（10 分钟）' },
+  }, ['host', 'command']),
   functionTool('browser_open', '显式展开应用右侧的内置浏览器面板，可打开网页供用户查看；仅在用户要求显示页面时使用。只返回地址和标题，不返回网页正文；需要正文请接着调用 browser_page_content。不带 url 时只打开面板。', { url: { type: 'string', description: '要打开的公开网址；省略则只打开面板' } }),
   functionTool('browser_navigate', '在内置浏览器中后台打开网址，等页面加载完成后返回标题、最终地址和渲染后的页面文字，其中可包含 JavaScript 动态生成的内容。不会展开右侧面板或恢复应用窗口；用户要求显示页面时另用 browser_open。网页需要 JavaScript 渲染时用它；普通静态网页用 fetch_url 更快。内置浏览器不会登录、不绕过验证码，也不共享用户在其他浏览器中的登录状态。', { url: { type: 'string', description: '要打开的公开网址' }, maxChars: { type: 'integer', minimum: 1000, maximum: 100000, description: '正文字符上限，默认20000' }, timeoutMs: { type: 'integer', minimum: 5000, maximum: 60000, description: '等待页面加载的最长时间，默认45000毫秒' } }, ['url']),
   functionTool('browser_snapshot', '后台读取内置浏览器当前页面的可交互元素，不展开面板或恢复应用窗口；每个元素带有 ref、角色、名称和位置（包括可视区域外的元素，标记 inViewport:false，操作时会自动滚动），以及页面尺寸和滚动位置。点击、输入前先用它拿到 ref；页面变化后 ref 会失效，需要重新读取。只返回结构化信息，不返回页面正文。', { timeoutMs: { type: 'integer', minimum: 1000, maximum: 60000, description: '等待页面加载的最长时间，默认20000毫秒' } }),
@@ -533,27 +589,27 @@ export const AGENT_TOOLS = [
 
 export class ApprovalManager {
   constructor({ pending = new Map() } = {}) { this.pending = pending; }
-  ask({ runId, toolName, args, summary, signal, emit }) {
+  ask({ runId, toolName, args, summary, signal, emit, metadata = null, withCredentials = false }) {
     checkAbort(signal);
     const id = randomUUID();
     return new Promise((resolve, reject) => {
       let timer;
-      const finish = (approved, error) => {
+      const finish = (decision, error) => {
         if (!this.pending.has(id)) return;
         this.pending.delete(id); clearTimeout(timer); signal?.removeEventListener('abort', onAbort);
-        if (error) reject(error); else resolve(approved);
+        if (error) reject(error); else resolve(withCredentials ? decision : Boolean(decision?.approved));
       };
-      const onAbort = () => finish(false, abortError());
-      this.pending.set(id, { id, runId, decide: approved => finish(approved) });
+      const onAbort = () => finish({ approved: false, credentials: null }, abortError());
+      this.pending.set(id, { id, runId, decide: (approved, credentials = null) => finish({ approved: Boolean(approved), credentials }) });
       signal?.addEventListener('abort', onAbort, { once: true });
-      timer = setTimeout(() => finish(false), 15 * 60_000); timer.unref?.();
-      Promise.resolve(emit({ id, toolName, args, summary })).catch(error => finish(false, error));
+      timer = setTimeout(() => finish({ approved: false, credentials: null }), 15 * 60_000); timer.unref?.();
+      Promise.resolve(emit({ id, toolName, args, summary, ...(metadata ? { metadata } : {}) })).catch(error => finish({ approved: false, credentials: null }, error));
     });
   }
-  decide(id, approved) {
+  decide(id, approved, credentials = null) {
     const item = this.pending.get(id);
     if (!item) throw new HttpError(404, '该批准请求已结束或不存在。');
-    item.decide(approved);
+    item.decide(approved, credentials);
   }
 }
 
@@ -684,6 +740,9 @@ function validateArguments(name, args) {
   if (name === 'upload_file') normalizeUploadArgs(args);
   if (name === 'scp_upload') normalizeScpUploadArgs(args);
   if (name === 'ssh_scan_files') normalizeSshScanArgs(args);
+  if (name === 'ssh_manage_files') normalizeSshManageArgs(args);
+  if (name === 'ssh_download') normalizeSshDownloadArgs(args);
+  if (name === 'ssh_run_command') normalizeSshRunCommandArgs(args);
   if (name === 'ask_user') normalizeQuestionArgs(args);
   if (name === 'update_tasks') normalizeTaskList(args);
   // The prompt travels straight into a child model request, so it is bounded here like any
@@ -787,7 +846,7 @@ async function existingFile(filename) {
 /** Explicit refusals emitted when workspaceEditOnly is enabled. */
 export const WORKSPACE_EDIT_ONLY_ERROR = '已开启「仅在工作区编辑文件」：无权限编辑、新建或覆盖工作目录之外的文件（含符号链接指向的外部路径）。';
 export const WORKSPACE_EDIT_ONLY_DOWNLOAD_ERROR = '已开启「仅在工作区编辑文件」：无权限将文件下载或保存到工作目录之外的位置（含符号链接指向的外部路径）。';
-export const WORKSPACE_EDIT_ONLY_COMMAND_ERROR = '已开启「仅在工作区编辑文件」：为防止命令绕过工作区限制修改外部文件，已禁止执行 run_command。请改用 write_file 在当前工作目录内编辑文件，或关闭该限制后再运行命令。';
+export const WORKSPACE_EDIT_ONLY_COMMAND_ERROR = '已开启「仅在工作区编辑文件」：为防止本机命令绕过本地工作区限制修改本机外部文件，已禁止执行本机 run_command。请改用 write_file 在当前本地工作目录内编辑文件；如需修改云端/远程服务器文件或执行云端命令，请使用 ssh_manage_files、ssh_run_command、scp_upload 或 ssh_download。';
 export const WORKSPACE_EDIT_ONLY_COMPUTER_ERROR = '已开启「仅在工作区编辑文件」：为防止桌面键鼠操作绕过工作区限制修改外部文件，已禁止调用 computer_act。';
 export const WORKSPACE_EDIT_ONLY_SKILL_ERROR = '已开启「仅在工作区编辑文件」：为防止本地脚本修改工作目录之外的文件，已禁止运行非只读外置技能。';
 
@@ -857,7 +916,7 @@ async function planExternalSkill(name, args, { workspace, approvalMode, workspac
 }
 
 /** Plan once per tool call; the run keeps its own immutable approval-mode snapshot. */
-export async function planToolExecution(name, args, { workspace, approvalMode = 'ask', workspaceEditOnly = false, externalSkills, mcpManager = null }) {
+export async function planToolExecution(name, args, { workspace, approvalMode = 'ask', workspaceEditOnly = false, externalSkills, mcpManager = null, sshAuthStatus = null }) {
   if (!['ask', 'smart', 'full'].includes(approvalMode)) throw new HttpError(400, '权限模式不正确。');
   const restrictEdits = workspaceEditOnly === true;
   if (isExternalTool(name)) return planExternalSkill(name, args, { workspace, approvalMode, workspaceEditOnly: restrictEdits, externalSkills });
@@ -870,8 +929,11 @@ export async function planToolExecution(name, args, { workspace, approvalMode = 
   if (name === 'scan_files') return planScanFiles(args, { workspace, approvalMode });
   if (name === 'copy_to_workspace') return planCopyToWorkspace(args, { workspace, approvalMode, workspaceEditOnly: restrictEdits, externalError: WORKSPACE_EDIT_ONLY_ERROR });
   if (name === 'upload_file') return planUploadFile(args, { workspace, approvalMode, workspaceEditOnly: restrictEdits });
-  if (name === 'scp_upload') return planScpUpload(args, { workspace, approvalMode, workspaceEditOnly: restrictEdits });
-  if (name === 'ssh_scan_files') return planSshScanFiles(args, { workspace, approvalMode, workspaceEditOnly: restrictEdits });
+  if (name === 'scp_upload') return planScpUpload(args, { workspace, approvalMode, workspaceEditOnly: restrictEdits, sshAuthStatus });
+  if (name === 'ssh_scan_files') return planSshScanFiles(args, { workspace, approvalMode, workspaceEditOnly: restrictEdits, sshAuthStatus });
+  if (name === 'ssh_manage_files') return planSshManageFiles(args, { workspace, approvalMode, workspaceEditOnly: restrictEdits, sshAuthStatus });
+  if (name === 'ssh_download') return planSshDownload(args, { workspace, approvalMode, workspaceEditOnly: restrictEdits, externalError: WORKSPACE_EDIT_ONLY_DOWNLOAD_ERROR, sshAuthStatus });
+  if (name === 'ssh_run_command') return planSshRunCommand(args, { workspace, approvalMode, workspaceEditOnly: restrictEdits, sshAuthStatus });
   const validateAccess = restrictEdits && (name === 'write_file' || name === 'download_file')
     ? { allowExternal: false, workspaceEditOnly: true, externalError: name === 'download_file' ? WORKSPACE_EDIT_ONLY_DOWNLOAD_ERROR : WORKSPACE_EDIT_ONLY_ERROR }
     : { allowExternal: true };
@@ -1036,6 +1098,9 @@ export function approvalSummary(name, args, plan = {}) {
   if (name === 'upload_file') return uploadApprovalSummary(args, plan);
   if (name === 'scp_upload') return scpApprovalSummary(args, plan);
   if (name === 'ssh_scan_files') return sshScanApprovalSummary(args, plan);
+  if (name === 'ssh_manage_files') return sshManageApprovalSummary(args, plan);
+  if (name === 'ssh_download') return sshDownloadApprovalSummary(args, plan);
+  if (name === 'ssh_run_command') return sshRunCommandApprovalSummary(args, plan);
   if (name === 'browser_navigate') return `将在内置浏览器中后台打开：${browserAddress(args.url)}；不展开面板或恢复应用窗口。`;
   if (name === 'browser_open') return args.url === undefined ? '将显式展开内置浏览器面板。' : `将显式展开内置浏览器面板并打开：${browserAddress(args.url)}，请求向用户展示页面。`;
   if (name === 'browser_page_content') return '将在后台读取内置浏览器当前页面渲染后的文字，不展开面板或恢复窗口。';
@@ -1181,7 +1246,7 @@ async function writeNewFile(workspace, requested, target, content, access, signa
   } finally { await file.close(); }
 }
 
-export async function executeTool(name, args, { workspace, signal, generateImage, access = {}, workspaceEditOnly = false, webOptions = {}, onProgress, requestBrowser, requestQuestion, externalSkills, mcpManager = null, fileChanges = null, runComputer = null }) {
+export async function executeTool(name, args, { workspace, signal, generateImage, access = {}, workspaceEditOnly = false, webOptions = {}, onProgress, requestBrowser, requestQuestion, externalSkills, mcpManager = null, fileChanges = null, runComputer = null, sshCredentials = null }) {
   // 1.8.0: a team is scheduled by the run that owns the approval queue and the stream; the
   // generic executor has neither, so it refuses instead of starting members nobody can see.
   if (name === 'team_run' || name === 'team_wait' || name === 'team_status' || name === 'team_stop' || name === 'team_message') {
@@ -1246,8 +1311,11 @@ export async function executeTool(name, args, { workspace, signal, generateImage
   if (name === 'fetch_url') return readWebPage(args, { ...webOptions, signal });
   if (name === 'copy_to_workspace') return executeCopyToWorkspace(args, { workspace, signal, access: effectiveAccess, fileChanges, externalError: WORKSPACE_EDIT_ONLY_ERROR });
   if (name === 'upload_file') return executeUploadFile(args, { workspace, signal, access: effectiveAccess, onProgress });
-  if (name === 'scp_upload') return executeScpUpload(args, { workspace, signal, access: effectiveAccess, terminate: terminateTree });
-  if (name === 'ssh_scan_files') return executeSshScanFiles(args, { workspace, signal, access: effectiveAccess, terminate: terminateTree });
+  if (name === 'scp_upload') return executeScpUpload(args, { workspace, signal, access: effectiveAccess, workspaceEditOnly: restrictEdits, terminate: terminateTree, sshCredentials });
+  if (name === 'ssh_scan_files') return executeSshScanFiles(args, { workspace, signal, access: effectiveAccess, terminate: terminateTree, sshCredentials });
+  if (name === 'ssh_manage_files') return executeSshManageFiles(args, { workspace, signal, access: effectiveAccess, workspaceEditOnly: restrictEdits, terminate: terminateTree, sshCredentials });
+  if (name === 'ssh_download') return executeSshDownload(args, { workspace, signal, access: effectiveAccess, workspaceEditOnly: restrictEdits, fileChanges, externalError: WORKSPACE_EDIT_ONLY_DOWNLOAD_ERROR, terminate: terminateTree, sshCredentials });
+  if (name === 'ssh_run_command') return executeSshRunCommand(args, { workspace, signal, access: effectiveAccess, workspaceEditOnly: restrictEdits, terminate: terminateTree, sshCredentials });
   if (name === 'download_file') {
     // 1.4.5: a download is a file change as well; an overwritten file keeps its old content.
     let changeToken = null;

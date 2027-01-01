@@ -34,6 +34,7 @@ import {
   ImageOff,
   ImagePlus,
   Info,
+  KeyRound,
   Link2,
   ListChecks,
   LoaderCircle,
@@ -961,6 +962,9 @@ export const TOOL_DISPLAY_NAMES = {
   list_directory: '查看目录',
   scan_files: '扫描本地目录',
   ssh_scan_files: '扫描远程目录 (SSH/SFTP)',
+  ssh_manage_files: '管理云端文件 (SSH/SFTP)',
+  ssh_download: '下载云端文件 (SSH/SFTP)',
+  ssh_run_command: '执行云端命令 (SSH)',
   copy_to_workspace: '复制到工作区',
   upload_file: '上传文件 (HTTP)',
   scp_upload: '上传到服务器 (SCP)',
@@ -1006,15 +1010,16 @@ function SubagentStepItem({ step }) {
       jsx('span', {
         className: 'subagent-step-detail',
         children:
-          step.args?.path ||
-          step.args?.command ||
-          step.args?.query ||
-          step.args?.url ||
-          (step.args?.host
-            ? `${step.args.user ? `${step.args.user}@` : ''}${step.args.host}:${step.args.remotePath || '.'}`
-            : '') ||
-          step.args?.source ||
-          '',
+          step.args?.host
+            ? step.args?.command
+              ? `${step.args.user ? `${step.args.user}@` : ''}${step.args.host}: ${step.args.command}`
+              : `${step.args.action ? `${step.args.action} ` : ''}${step.args.user ? `${step.args.user}@` : ''}${step.args.host}:${step.args.remotePath || '.'}${step.args.destinationPath ? ` → ${step.args.destinationPath}` : step.args.destination ? ` → ${step.args.destination}` : ''}`
+            : step.args?.path ||
+              step.args?.command ||
+              step.args?.query ||
+              step.args?.url ||
+              step.args?.source ||
+              '',
       }),
       jsx('span', {
         className: `subagent-step-state ${step.status}`,
@@ -1238,7 +1243,7 @@ export function ToolCallCard({
           ? Search
           : tool.name === 'fetch_url'
             ? Earth
-            : tool.name === 'download_file'
+            : tool.name === 'download_file' || tool.name === 'ssh_download'
               ? ArrowDownToLine
               : /^browser_/.test(tool.name || '')
                 ? Earth
@@ -1252,19 +1257,20 @@ export function ToolCallCard({
   const argPreview =
     tool.name === 'spawn_subagent'
       ? tool.subagent?.label || String(args.prompt || '').split(/\r?\n/)[0].slice(0, 120)
-      : args.command ||
-        args.path ||
-        args.query ||
-        args.url ||
-        (args.host
-          ? `${args.user ? `${args.user}@` : ''}${args.host}:${args.remotePath || '.'}`
-          : '') ||
-        (args.source
-          ? `${args.source}${args.destination ? ` → ${args.destination}` : ''}`
-          : '') ||
-        (args.action
-          ? `${args.action}${args.ref ? ` ${args.ref}` : ''}${args.text ? ` ${String(args.text).slice(0, 60)}` : ''}`
-          : '');
+      : args.host
+        ? args.command
+          ? `${args.user ? `${args.user}@` : ''}${args.host}: ${args.sudo === true ? '[sudo] ' : ''}${args.command}`
+          : `${args.action ? `${args.action} ` : ''}${args.user ? `${args.user}@` : ''}${args.host}:${args.remotePath || '.'}${args.destinationPath ? ` → ${args.destinationPath}` : args.destination ? ` → ${args.destination}` : ''}`
+        : args.command ||
+          args.path ||
+          args.query ||
+          args.url ||
+          (args.source
+            ? `${args.source}${args.destination ? ` → ${args.destination}` : ''}`
+            : '') ||
+          (args.action
+            ? `${args.action}${args.ref ? ` ${args.ref}` : ''}${args.text ? ` ${String(args.text).slice(0, 60)}` : ''}`
+            : '');
 
   const primarySummary = (isPending && !decision && approval?.summary) || argPreview;
   const rawOutputText = stringifyToolValue(tool.output);
@@ -1370,38 +1376,289 @@ export function ToolCallCard({
       isPending &&
         approvalId &&
         !decision &&
+        jsx(
+          ToolApprovalBar,
+          {
+            tool,
+            approval,
+            approvalId,
+            approving,
+            onApprove,
+          },
+          approvalId,
+        ),
+    ],
+  });
+}
+
+const SSH_APPROVAL_TOOL_NAMES = new Set([
+  'ssh_scan_files',
+  'ssh_manage_files',
+  'ssh_download',
+  'ssh_run_command',
+  'scp_upload',
+]);
+
+function ToolApprovalBar({ tool, approval, approvalId, approving, onApprove }) {
+  const args = tool?.args || approval?.args || {};
+  const sshPrompt = approval?.metadata?.sshAuthPrompt || null;
+  const isSshTool = Boolean(sshPrompt || SSH_APPROVAL_TOOL_NAMES.has(tool?.name));
+  const supportsSudo = Boolean(sshPrompt?.supportsSudoPassword || tool?.name === 'ssh_run_command');
+  const commandLooksSudo =
+    supportsSudo &&
+    (args.sudo === true ||
+      /(?:^|[;&|\n]|\|\||&&)\s*sudo(?=\s|$)/.test(String(args.command || '')));
+  const showSudoByDefault = Boolean(
+    sshPrompt?.needsSudoPassword || sshPrompt?.usesSudo || commandLooksSudo,
+  );
+  const showSshByDefault = Boolean(sshPrompt?.needsSshPassword || args.passwordAuth === true);
+
+  const [sshPassword, setSshPassword] = React.useState('');
+  const [sudoPassword, setSudoPassword] = React.useState('');
+  const [rememberForSession, setRememberForSession] = React.useState(false);
+  const [clearRemembered, setClearRemembered] = React.useState(false);
+  const [showOptionalFields, setShowOptionalFields] = React.useState(false);
+
+  const hasRememberedSsh = Boolean(sshPrompt?.hasRememberedSshPassword) && !clearRemembered;
+  const hasRememberedSudo = Boolean(sshPrompt?.hasRememberedSudoPassword) && !clearRemembered;
+  const hasRememberedSudoPasswordless =
+    Boolean(sshPrompt?.hasRememberedSudoPasswordless) && !clearRemembered;
+  const showSudoInput = supportsSudo && (showSudoByDefault || showOptionalFields);
+  const showSshInput = isSshTool && (showSshByDefault || showOptionalFields);
+  const hasAnyVisibleInput = showSudoInput || showSshInput;
+  const hasHiddenOptionalInput =
+    isSshTool && (!showSshInput || (supportsSudo && !showSudoInput));
+
+  const submitDecision = (approved) => {
+    const credentials =
+      approved && isSshTool && (sshPassword || sudoPassword || rememberForSession || clearRemembered)
+        ? {
+            ...(sshPassword ? { sshPassword } : {}),
+            ...(sudoPassword ? { sudoPassword } : {}),
+            ...(rememberForSession ? { rememberForSession: true } : {}),
+            ...(clearRemembered ? { clearRemembered: true } : {}),
+          }
+        : null;
+    setSshPassword('');
+    setSudoPassword('');
+    onApprove(approvalId, approved, credentials);
+  };
+
+  const handleKeyDown = (event) => {
+    if (event.key === 'Enter' && !approving) {
+      event.preventDefault();
+      submitDecision(true);
+    }
+  };
+
+  if (!isSshTool) {
+    return jsxs('div', {
+      className: 'tool-approval',
+      children: [
         jsxs('div', {
-          className: 'tool-approval',
+          children: [jsx(ShieldCheck, { size: 16 }), jsx('span', { children: '此操作需要你的确认' })],
+        }),
+        jsxs('div', {
+          className: 'approval-actions',
           children: [
-            jsxs('div', {
-              children: [jsx(ShieldCheck, { size: 16 }), jsx('span', { children: '此操作需要你的确认' })],
+            jsxs('button', {
+              type: 'button',
+              className: 'button button-quiet small-button',
+              disabled: approving,
+              onClick: () => submitDecision(false),
+              children: [jsx(X, { size: 13 }), '拒绝'],
             }),
-            jsxs('div', {
-              className: 'approval-actions',
+            jsxs('button', {
+              type: 'button',
+              className: 'button button-approve small-button',
+              disabled: approving,
+              onClick: () => submitDecision(true),
               children: [
-                jsxs('button', {
-                  type: 'button',
-                  className: 'button button-quiet small-button',
-                  disabled: approving,
-                  onClick: () => onApprove(approvalId, false),
-                  children: [jsx(X, { size: 13 }), '拒绝'],
-                }),
-                jsxs('button', {
-                  type: 'button',
-                  className: 'button button-approve small-button',
-                  disabled: approving,
-                  onClick: () => onApprove(approvalId, true),
-                  children: [
-                    approving
-                      ? jsx(LoaderCircle, { size: 13, className: 'spin' })
-                      : jsx(Check, { size: 13 }),
-                    '批准执行',
-                  ],
-                }),
+                approving
+                  ? jsx(LoaderCircle, { size: 13, className: 'spin' })
+                  : jsx(Check, { size: 13 }),
+                '批准执行',
               ],
             }),
           ],
         }),
+      ],
+    });
+  }
+
+  const promptTitle =
+    sshPrompt?.needsSudoPassword && sshPrompt?.needsSshPassword
+      ? '需要确认并输入 SSH 与 sudo 密码（免密项可留空）'
+      : sshPrompt?.needsSudoPassword
+        ? '云端 sudo 提权确认（可输入 sudo 密码，免密可留空）'
+        : sshPrompt?.needsSshPassword
+          ? 'SSH 连接确认（可输入登录密码或私钥口令）'
+          : '此云端操作需要你的确认';
+
+  return jsxs('div', {
+    className: 'tool-approval has-credentials',
+    children: [
+      jsxs('div', {
+        className: 'tool-approval-head',
+        children: [
+          jsxs('div', {
+            className: 'tool-approval-title',
+            children: [jsx(ShieldCheck, { size: 16 }), jsx('span', { children: promptTitle })],
+          }),
+          jsxs('div', {
+            className: 'approval-actions',
+            children: [
+              jsxs('button', {
+                type: 'button',
+                className: 'button button-quiet small-button',
+                disabled: approving,
+                onClick: () => submitDecision(false),
+                children: [jsx(X, { size: 13 }), '拒绝'],
+              }),
+              jsxs('button', {
+                type: 'button',
+                className: 'button button-approve small-button',
+                disabled: approving,
+                onClick: () => submitDecision(true),
+                children: [
+                  approving
+                    ? jsx(LoaderCircle, { size: 13, className: 'spin' })
+                    : jsx(Check, { size: 13 }),
+                  '批准执行',
+                ],
+              }),
+            ],
+          }),
+        ],
+      }),
+      jsxs('div', {
+        className: 'tool-approval-credentials',
+        children: [
+          (hasRememberedSsh || hasRememberedSudo || hasRememberedSudoPasswordless || clearRemembered) &&
+            jsxs('div', {
+              className: 'tool-approval-cred-status',
+              children: [
+                hasRememberedSsh &&
+                  jsx('span', {
+                    className: 'tool-approval-cred-badge',
+                    children: '已记住本会话 SSH 密码',
+                  }),
+                hasRememberedSudo &&
+                  jsx('span', {
+                    className: 'tool-approval-cred-badge',
+                    children: '已记住本会话 sudo 密码',
+                  }),
+                hasRememberedSudoPasswordless &&
+                  jsx('span', {
+                    className: 'tool-approval-cred-badge',
+                    children: '已记住本会话免密 sudo',
+                  }),
+                clearRemembered &&
+                  jsx('span', {
+                    className: 'tool-approval-cred-badge cleared',
+                    children: '批准后将清除该主机已记住密码',
+                  }),
+                !clearRemembered &&
+                  jsx('button', {
+                    type: 'button',
+                    className: 'tool-approval-cred-link',
+                    disabled: approving,
+                    onClick: () => setClearRemembered(true),
+                    children: '清除已记住密码',
+                  }),
+                clearRemembered &&
+                  jsx('button', {
+                    type: 'button',
+                    className: 'tool-approval-cred-link',
+                    disabled: approving,
+                    onClick: () => setClearRemembered(false),
+                    children: '撤销清除',
+                  }),
+              ],
+            }),
+          showSudoInput &&
+            jsxs('label', {
+              className: 'tool-approval-field',
+              children: [
+                jsxs('span', {
+                  className: 'tool-approval-field-label',
+                  children: [jsx(KeyRound, { size: 12 }), 'sudo 提权密码'],
+                }),
+                jsx('input', {
+                  type: 'password',
+                  value: sudoPassword,
+                  disabled: approving,
+                  autoComplete: 'new-password',
+                  spellCheck: false,
+                  placeholder: hasRememberedSudo
+                    ? '留空沿用本会话已记住的 sudo 密码，输入新密码可覆盖'
+                    : '输入远端 sudo 密码（如已配置 NOPASSWD 免密可留空）',
+                  onChange: (ev) => setSudoPassword(ev.target.value),
+                  onKeyDown: handleKeyDown,
+                }),
+              ],
+            }),
+          showSshInput &&
+            jsxs('label', {
+              className: 'tool-approval-field',
+              children: [
+                jsxs('span', {
+                  className: 'tool-approval-field-label',
+                  children: [jsx(KeyRound, { size: 12 }), 'SSH 登录密码 / 私钥口令'],
+                }),
+                jsx('input', {
+                  type: 'password',
+                  value: sshPassword,
+                  disabled: approving,
+                  autoComplete: 'new-password',
+                  spellCheck: false,
+                  placeholder: hasRememberedSsh
+                    ? '留空沿用本会话已记住的 SSH 密码，输入新密码可覆盖'
+                    : '输入 SSH 登录密码或加密私钥口令（免密公钥可留空）',
+                  onChange: (ev) => setSshPassword(ev.target.value),
+                  onKeyDown: handleKeyDown,
+                }),
+              ],
+            }),
+          jsxs('div', {
+            className: 'tool-approval-cred-footer',
+            children: [
+              hasAnyVisibleInput &&
+                jsxs('label', {
+                  className: 'tool-approval-remember',
+                  children: [
+                    jsx('input', {
+                      type: 'checkbox',
+                      checked: rememberForSession,
+                      disabled: approving,
+                      onChange: (ev) => setRememberForSession(ev.target.checked),
+                    }),
+                    jsx('span', { children: '本次会话记住该主机密码（仅存内存，关闭即清空）' }),
+                  ],
+                }),
+              hasHiddenOptionalInput &&
+                jsx('button', {
+                  type: 'button',
+                  className: 'tool-approval-cred-link',
+                  disabled: approving,
+                  onClick: () => setShowOptionalFields(true),
+                  children: showSudoInput
+                    ? '+ 填写 SSH 登录密码'
+                    : showSshInput && supportsSudo
+                      ? '+ 填写 sudo 提权密码'
+                      : supportsSudo
+                        ? '+ 填写 SSH / sudo 密码（免密可跳过）'
+                        : '+ 填写 SSH 登录密码（免密公钥可跳过）',
+                }),
+            ],
+          }),
+          hasAnyVisibleInput &&
+            jsx('span', {
+              className: 'tool-approval-cred-note',
+              children: '密码仅在本地直传给 ssh / sudo，不写入对话历史与磁盘，并自动从输出中脱敏。',
+            }),
+        ],
+      }),
     ],
   });
 }

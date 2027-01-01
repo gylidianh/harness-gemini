@@ -1986,11 +1986,11 @@ export function App() {
   };
 
   const handleApproveTool = React.useCallback(
-    async (approvalId, approved) => {
+    async (approvalId, approved, credentials = null) => {
       if (approvingRef.current[approvalId]) return;
       setApprovingMap((prev) => ({ ...prev, [approvalId]: true }));
       try {
-        await api.approve(approvalId, approved);
+        await api.approve(approvalId, approved, credentials);
         setDecisions((prev) => ({
           ...prev,
           [approvalId]: approved ? 'approved' : 'denied',

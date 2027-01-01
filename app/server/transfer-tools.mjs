@@ -6,6 +6,13 @@ import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import {
+  buildSshAuthPrompt,
+  createSshAskpassSession,
+  detectSshAuthFailure,
+  redactSshSecrets,
+} from './ssh-auth.mjs';
+import { assertRemoteHostNotLocal } from './ssh-cloud.mjs';
 import { abortError, boundedString, checkAbort, HttpError, inside, isObject, requireObject, samePath, waitForChildExit, workspacePath } from './util.mjs';
 
 export const MAX_COPY_FILES = 1_000;
@@ -262,8 +269,14 @@ export function normalizeScpUploadArgs(args) {
     timeoutMs = clampInt(parsed, MIN_TRANSFER_TIMEOUT_MS, MAX_TRANSFER_TIMEOUT_MS);
   }
 
+  let passwordAuth = false;
+  if (args.passwordAuth !== undefined) {
+    if (typeof args.passwordAuth !== 'boolean') throw new HttpError(400, 'passwordAuth 必须是布尔值。');
+    passwordAuth = args.passwordAuth;
+  }
+
   const target = `${user ? `${user}@` : ''}${hostForTarget}:${remotePath}`;
-  return { source, host, hostForTarget, user, port, remotePath, identityFile, timeoutMs, target };
+  return { source, host, hostForTarget, user, port, remotePath, identityFile, passwordAuth, timeoutMs, target };
 }
 
 function encodeContentDispositionFilename(name) {
@@ -750,8 +763,15 @@ export async function resolveScpExecutable() {
   return 'scp';
 }
 
-export function buildScpArgs(normalized, sourceAbsolute, isDirectory, identityAbsolute = '') {
-  const args = ['-B'];
+export function buildScpArgs(normalized, sourceAbsolute, isDirectory, identityAbsolute = '', { hasSshPassword = false } = {}) {
+  const args = hasSshPassword
+    ? [
+        '-o', 'BatchMode=no',
+        '-o', 'NumberOfPasswordPrompts=1',
+        '-o', 'PasswordAuthentication=yes',
+        '-o', 'KbdInteractiveAuthentication=yes',
+      ]
+    : ['-B'];
   if (isDirectory) args.push('-r');
   if (normalized.port !== 22) args.push('-P', String(normalized.port));
   args.push(
@@ -766,13 +786,15 @@ export function buildScpArgs(normalized, sourceAbsolute, isDirectory, identityAb
   return args;
 }
 
-function mapScpFailure(stderr, exitCode) {
+function mapScpFailure(stderr, exitCode, { hasSshPassword = false } = {}) {
   const text = String(stderr ?? '').trim();
   if (/Host key verification failed|No .* host key is known|REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(text)) {
     return 'SSH 主机密钥校验失败：为安全起见已启用 StrictHostKeyChecking=yes，不会自动修改 known_hosts。请先在终端使用 ssh 连接该服务器确认指纹并写入 known_hosts 后重试。';
   }
   if (/Permission denied/i.test(text)) {
-    return 'SSH 认证被拒绝：scp_upload 使用非交互批处理模式（-B），不支持输入密码。请配置 SSH 免密密钥或通过 identityFile 指定私钥文件。';
+    return hasSshPassword
+      ? 'SSH 认证被拒绝：提供的 SSH 登录密码或私钥口令不正确（或服务器拒绝密码认证）。请核对后重试，或配置 SSH 免密密钥。'
+      : 'SSH 认证被拒绝：scp_upload 默认使用非交互批处理模式（-B）。如需密码登录或私钥口令，请重新调用并设置 passwordAuth: true，由用户在审批卡片的密码框中安全输入（切勿在聊天中发送明文密码），或通过 identityFile 指定免密私钥。';
   }
   if (/Connection refused/i.test(text)) {
     return '服务器拒绝了 SSH 连接，请检查服务器地址、端口及 SSH 服务状态。';
@@ -789,8 +811,9 @@ function mapScpFailure(stderr, exitCode) {
   return `SCP 上传失败（退出码 ${exitCode ?? '未知'}）${text ? `：${text.slice(0, 500)}` : '。'}`;
 }
 
-export async function planScpUpload(args, { workspace, approvalMode = 'ask', workspaceEditOnly = false } = {}) {
+export async function planScpUpload(args, { workspace, approvalMode = 'ask', workspaceEditOnly = false, hostGuardOptions = {}, sshAuthStatus = null } = {}) {
   const normalized = normalizeScpUploadArgs(args);
+  await assertRemoteHostNotLocal(normalized.host, { workspaceEditOnly, ...hostGuardOptions });
   const src = await workspacePath(workspace, normalized.source, { allowExternal: true });
   const srcStat = await fs.stat(src.absolute);
   if (!srcStat.isFile() && !srcStat.isDirectory()) throw new HttpError(400, '源路径既不是普通文件也不是文件夹。');
@@ -801,6 +824,7 @@ export async function planScpUpload(args, { workspace, approvalMode = 'ask', wor
     const idStat = await fs.stat(identity.absolute);
     if (!idStat.isFile()) throw new HttpError(400, 'identityFile 不是普通文件。');
   }
+  const sshAuthPrompt = buildSshAuthPrompt(normalized, { supportsSudoPassword: false, sshAuthStatus });
   const access = {
     allowExternal: false,
     allowSourceExternal: approvalMode === 'full' || src.external,
@@ -809,8 +833,16 @@ export async function planScpUpload(args, { workspace, approvalMode = 'ask', wor
     sourceKind: srcStat.isDirectory() ? 'directory' : 'file',
     ...(workspaceEditOnly ? { workspaceEditOnly: true } : {}),
   };
-  if (approvalMode === 'full') {
-    return { requiresApproval: false, reason: '完全访问权限允许通过 SCP 只读上传到远程服务器。', access };
+  if (approvalMode === 'full' && !sshAuthPrompt.needsSshPassword) {
+    return { requiresApproval: false, reason: '完全访问权限允许通过 SCP 只读上传到远程服务器。', access, sshAuthPrompt };
+  }
+  if (sshAuthPrompt.needsSshPassword) {
+    return {
+      requiresApproval: true,
+      reason: '需要输入云端服务器 SSH 登录密码或私钥口令后才能继续上传（免密可留空批准）。',
+      access,
+      sshAuthPrompt,
+    };
   }
   return {
     requiresApproval: true,
@@ -818,12 +850,16 @@ export async function planScpUpload(args, { workspace, approvalMode = 'ask', wor
       ? '将只读读取工作目录之外的文件并通过 SSH/SCP 上传到远程服务器，需要批准。'
       : '将通过 SSH/SCP 把本地文件/文件夹上传到远程服务器，需要批准。',
     access,
+    sshAuthPrompt,
   };
 }
 
-export async function executeScpUpload(args, { workspace, signal, access = {}, terminate = null, run = spawn, executable = null } = {}) {
+export async function executeScpUpload(args, { workspace, signal, access = {}, workspaceEditOnly = false, terminate = null, run = spawn, executable = null, hostGuardOptions = {}, sshCredentials = null } = {}) {
   checkAbort(signal);
   const normalized = normalizeScpUploadArgs(args);
+  if (workspaceEditOnly === true || access.workspaceEditOnly === true) {
+    await assertRemoteHostNotLocal(normalized.host, { workspaceEditOnly: true, skipSshConfig: run !== spawn, ...hostGuardOptions });
+  }
   const allowSourceExternal = access.allowSourceExternal !== undefined
     ? access.allowSourceExternal === true
     : access.allowExternal !== false;
@@ -851,7 +887,11 @@ export async function executeScpUpload(args, { workspace, signal, access = {}, t
 
   const bin = executable ?? await resolveScpExecutable();
   const isDirectory = srcStat.isDirectory();
-  const scpArgs = buildScpArgs(normalized, src.absolute, isDirectory, identityAbsolute);
+  const sshPassword = typeof sshCredentials?.sshPassword === 'string' ? sshCredentials.sshPassword : '';
+  const hasSshPassword = sshPassword.length > 0;
+  const secrets = hasSshPassword ? [sshPassword] : [];
+  const scpArgs = buildScpArgs(normalized, src.absolute, isDirectory, identityAbsolute, { hasSshPassword });
+  const askpass = hasSshPassword ? await createSshAskpassSession(sshPassword) : null;
   let child;
   try {
     child = run(bin, scpArgs, {
@@ -859,8 +899,10 @@ export async function executeScpUpload(args, { workspace, signal, access = {}, t
       windowsHide: true,
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
+      ...(askpass ? { env: { ...process.env, ...askpass.env } } : {}),
     });
   } catch (error) {
+    await askpass?.cleanup?.();
     if (error?.code === 'ENOENT') throw new HttpError(501, '当前系统未找到 scp 命令（Windows 请确保已安装 OpenSSH 客户端）。');
     throw error;
   }
@@ -895,10 +937,14 @@ export async function executeScpUpload(args, { workspace, signal, access = {}, t
     const { exitCode } = await waitForChildExit(child);
     if (stopping) await stopping;
     checkAbort(signal);
-    stdout += decoders.stdout.end();
-    stderr += decoders.stderr.end();
+    stdout = redactSshSecrets(stdout + decoders.stdout.end(), secrets);
+    stderr = redactSshSecrets(stderr + decoders.stderr.end(), secrets);
     if (timedOut) throw new HttpError(504, `SCP 上传超时（超过 ${Math.round(normalized.timeoutMs / 1000)} 秒）。`);
-    if (exitCode !== 0) throw new HttpError(502, mapScpFailure(stderr, exitCode));
+    if (exitCode !== 0) {
+      const err = new HttpError(502, redactSshSecrets(mapScpFailure(stderr, exitCode, { hasSshPassword }), secrets));
+      if (detectSshAuthFailure(stderr, exitCode)) err.sshAuthFailed = true;
+      throw err;
+    }
     return {
       uploaded: true,
       kind: isDirectory ? 'directory' : 'file',
@@ -906,6 +952,7 @@ export async function executeScpUpload(args, { workspace, signal, access = {}, t
       target: normalized.target,
       port: normalized.port,
       recursive: isDirectory,
+      ...(hasSshPassword ? { usedSshPassword: true } : {}),
       ...(stdout.trim() ? { stdout: stdout.trim().slice(0, 2_000) } : {}),
       ...(stderr.trim() ? { stderr: stderr.trim().slice(0, 2_000) } : {}),
     };
@@ -916,6 +963,7 @@ export async function executeScpUpload(args, { workspace, signal, access = {}, t
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
     if (signal?.aborted) await stop();
+    await askpass?.cleanup?.();
   }
 }
 

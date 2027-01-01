@@ -211,11 +211,24 @@ export const api = {
       method: 'POST',
       body: '{}',
     }),
-  approve: (approvalId, approved) =>
-    requestJson(`/api/approvals/${encodeURIComponent(approvalId)}`, {
+  approve: (approvalId, approved, credentials = null) => {
+    const payload = { approved };
+    if (approved && credentials && typeof credentials === 'object') {
+      if (credentials.sshPassword) payload.sshPassword = credentials.sshPassword;
+      if (credentials.sudoPassword) payload.sudoPassword = credentials.sudoPassword;
+      if (credentials.rememberForSession === true) payload.rememberForSession = true;
+      if (credentials.clearRemembered === true) payload.clearRemembered = true;
+    }
+    return requestJson(`/api/approvals/${encodeURIComponent(approvalId)}`, {
       method: 'POST',
-      body: JSON.stringify({ approved }),
-    }),
+      body: JSON.stringify(payload),
+    });
+  },
+  clearSshCredentials: (sessionId, hostKey = '') =>
+    requestJson(
+      `/api/sessions/${encodeURIComponent(sessionId)}/ssh-credentials${hostKey ? `?hostKey=${encodeURIComponent(hostKey)}` : ''}`,
+      { method: 'DELETE' },
+    ),
   browserResult: (requestId, payload) =>
     requestJson(`/api/browser/${encodeURIComponent(requestId)}`, {
       method: 'POST',

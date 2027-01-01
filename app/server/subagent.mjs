@@ -21,6 +21,7 @@ import { ANTIGRAVITY_IDENTITY, SESSION_RUNTIME_GUIDANCE } from './assistant-pers
 import { completion, isInterrupted, protocolOf } from './provider.mjs';
 import { filterToolResult, invalidToolDiagnostic, RESEND_TOOL_PROMPT } from './tool-arguments.mjs';
 import { approvalSummary, executeTool, planToolExecution, redactUploadArgsForDisplay } from './tools.mjs';
+import { redactSshSecrets } from './ssh-auth.mjs';
 import { contextText } from './media.mjs';
 import { externalPathTargets, isExternalTool } from './external-skills.mjs';
 import { isMcpTool } from './mcp-manager.mjs';
@@ -125,7 +126,7 @@ function clip(value, limit) {
 export function formatSubagentToolContent(stepName, output) {
   const raw = contextText(JSON.stringify(output ?? null));
   if (stepName === 'ext_read_pdf' || stepName === 'record_pdf_pages') return raw;
-  const limit = stepName === 'read_file' ? MAX_READ_FILE_OUTPUT : MAX_STEP_OUTPUT;
+  const limit = (stepName === 'read_file' || (stepName === 'ssh_manage_files' && output?.action === 'read_file')) ? MAX_READ_FILE_OUTPUT : MAX_STEP_OUTPUT;
   if (raw.length <= limit) return raw;
   return JSON.stringify({
     truncated: true,
@@ -138,7 +139,7 @@ export function formatSubagentToolContent(stepName, output) {
 function systemPrompt({ workspace, approvalMode, workspaceEditOnly = false, canSpawn }) {
   const baseRules = APPROVAL_RULES[approvalMode] ?? APPROVAL_RULES.ask;
   const rules = workspaceEditOnly === true
-    ? `${baseRules} 【硬性限制：已开启「仅在工作区编辑文件」】该限制仅禁止编辑/写入/下载到工作目录之外，不限制读取或扫描桌面、公盘或远程 SSH/SFTP 目录（仍按审批模式执行）；仍可使用 list_directory、scan_files（本地递归扫描并返回大小与修改时间）、ssh_scan_files（通过 SSH/SFTP 只读扫描远程服务器/云盘现有文件清单与修改时间，不执行远程 shell 命令）、read_file 只读查看外部目录，使用 copy_to_workspace 将外部文件/文件夹只读复制到工作目录内，使用 upload_file（HTTP/HTTPS）或 scp_upload（SSH/SCP 密钥批处理模式）上传到服务器。但无论当前审批模式为何，均无权限在工作目录之外新建、修改、覆盖或下载文件（含符号链接指向的外部路径）；run_command、computer_act 以及非只读的本地外置脚本 / 本地 stdio MCP 工具均已禁用，不得尝试绕过。`
+    ? `${baseRules} 【硬性限制：已开启「仅在工作区编辑文件」】该限制仅保护本机文件——严禁在本机当前工作目录之外新建、修改、覆盖或下载文件（含符号链接指向的本机外部路径），但不限制读取/扫描本机外部路径，也不限制修改云端/远程服务器文件！对本机仍可使用 list_directory、scan_files、read_file 只读查看外部目录，使用 copy_to_workspace / write_file / download_file / ssh_download 在当前本地工作目录内写入或保存文件；对云端/远程服务器可自由使用 ssh_scan_files（目录扫描）、ssh_manage_files（读写/mkdir/rename/delete）、ssh_run_command（远端命令，支持 sudo: true 提权，禁止回环连接本机）、scp_upload、upload_file 及远程 HTTP MCP；需要 SSH 登录密码或 sudo 密码时设置 passwordAuth: true / sudo: true，由用户在审批卡片密码框安全输入。本机 run_command、computer_act 以及非只读的本地外置脚本 / 本地 stdio MCP 工具均已禁用，不得尝试绕过。`
     : baseRules;
   // 1.3.4: decided by the tools the child is actually given. The parent passes depth 0 but drops
   // spawn_subagent from the child's tools, so every child was told it could delegate and could not.
@@ -176,6 +177,7 @@ export function normalizeSpawnArgs(args) {
 export async function runSubagent({
   prompt, label, settings, model, workspace, tools, signal,
   depth = 0, generateImage, webOptions, requestBrowser, approve, onUpdate, onNotice, metrics = null, externalSkills, mcpManager = null, authorizeBrowser = null, fileChanges = null, recordModelUsage = null,
+  sshAuthStatus = null, resolveSshCredentials = null, onSshAuthFailure = null,
   // 1.8.0: present only for an Agent Teams member. `takeInbox` hands over what teammates said,
   // `run` executes the three board tools. A plain delegation passes nothing and is unchanged.
   teamTools = null,
@@ -465,6 +467,8 @@ export async function runSubagent({
         state.steps.push(step);
         await publish(true);
         let output;
+        let stepSsh = { credentials: null, hostKey: '', usedCachedSsh: false, usedCachedSudo: false, usedCachedSudoPasswordless: false, secrets: [] };
+        let decisionCredentials = null;
         try {
           // A child may only call what it was offered. Without this, a chat-mode child whose model
           // invents write_file or run_command would get past chat mode's read-only promise.
@@ -476,18 +480,27 @@ export async function runSubagent({
             ? { requiresApproval: false, reason: '团队协作工具只读写本团队的共享看板。', access: { allowExternal: false } }
             : step.name === 'record_pdf_pages'
               ? { requiresApproval: false, reason: '保存本会话 PDF 页读取记录', access: { allowExternal: false, expectedPath: await fs.realpath(workspace) } }
-              : await planToolExecution(step.name, args, { workspace, approvalMode: settings.approvalMode, workspaceEditOnly: settings.workspaceEditOnly === true, externalSkills, mcpManager });
+              : await planToolExecution(step.name, args, {
+                  workspace, approvalMode: settings.approvalMode, workspaceEditOnly: settings.workspaceEditOnly === true, externalSkills, mcpManager,
+                  sshAuthStatus: typeof sshAuthStatus === 'function' ? sshAuthStatus(step.name, args) : null,
+                });
           if (plan.requiresApproval) {
             step.status = 'pending';
             await publish(true);
-            const approved = typeof approve === 'function'
+            const decision = typeof approve === 'function'
               ? await approve({
                 step, summary: `${plan.reason}\n${approvalSummary(step.name, args, plan)}`, signal,
+                metadata: plan.sshAuthPrompt ? { sshAuthPrompt: plan.sshAuthPrompt } : null,
                 notify: () => publish(true),
               })
               : false;
             checkAbort(signal);
+            const approved = typeof decision === 'object' && decision !== null ? Boolean(decision.approved) : Boolean(decision);
+            decisionCredentials = typeof decision === 'object' && decision !== null ? (decision.credentials ?? null) : null;
             if (!approved) throw new Error('用户拒绝执行该工具，未修改文件或运行命令。');
+          }
+          if (typeof resolveSshCredentials === 'function' && plan.sshAuthPrompt) {
+            stepSsh = resolveSshCredentials(plan, decisionCredentials) ?? stepSsh;
           }
           if (typeof authorizeBrowser === 'function') { await authorizeBrowser(step.name, args, plan); checkAbort(signal); }
           step.status = 'running';
@@ -500,6 +513,7 @@ export async function runSubagent({
           guardKeys.set(call.id, guarded);
           const invoke = (name, input, customAccess = plan.access) => executeTool(name, input, {
             workspace, signal, generateImage, access: customAccess, workspaceEditOnly: settings.workspaceEditOnly === true, webOptions, requestBrowser, externalSkills, mcpManager, fileChanges,
+            sshCredentials: stepSsh.credentials,
           });
           if (guarded.output) output = guarded.output;
           else if (teamManaged) output = await teamTools.run(step.name, args);
@@ -559,10 +573,20 @@ export async function runSubagent({
             output = await pdfPipeline.record(args, continueRead);
           } else if (step.name === 'ext_read_pdf') output = await pdfPipeline.read(args, input => invoke(step.name, input));
           else output = await invoke(step.name, args);
+          if (stepSsh.hostKey && typeof onSshAuthFailure === 'function') {
+            if (output?.sudoAuthFailed) {
+              onSshAuthFailure(stepSsh.hostKey, { ssh: false, sudo: true });
+            } else if (output?.sudoHint && stepSsh.usedCachedSudoPasswordless) {
+              onSshAuthFailure(stepSsh.hostKey, { ssh: false, sudo: true });
+            }
+          }
           step.status = output?.timedOut || (typeof output?.exitCode === 'number' && output.exitCode !== 0) ? 'error' : 'done';
         } catch (error) {
+          if (error?.sshAuthFailed && stepSsh.hostKey && typeof onSshAuthFailure === 'function' && (stepSsh.usedCachedSsh || decisionCredentials?.rememberForSession)) {
+            onSshAuthFailure(stepSsh.hostKey, { ssh: true, sudo: false });
+          }
           step.status = 'error';
-          step.output = signal.aborted ? '操作已停止，未继续执行。' : safeError(error, settings.apiKey);
+          step.output = signal.aborted ? '操作已停止，未继续执行。' : redactSshSecrets(safeError(error, settings.apiKey), stepSsh.secrets);
           output = { error: step.output };
           await publish(true);
           if (signal.aborted) throw error;

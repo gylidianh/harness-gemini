@@ -1477,7 +1477,7 @@ button.subagent-reasoning-label:hover {
   background: var(--amber-tonal);
 }
 
-.tool-approval > div:first-child {
+.tool-approval:not(.has-credentials) > div:first-child {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1489,6 +1489,139 @@ button.subagent-reasoning-label:hover {
 .approval-actions {
   display: flex;
   gap: 6px;
+}
+
+.tool-approval.has-credentials {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.tool-approval-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tool-approval-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--amber);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.tool-approval-credentials {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--warning-border);
+}
+
+.tool-approval-cred-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tool-approval-cred-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--surface);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+}
+
+.tool-approval-cred-badge.cleared {
+  color: var(--amber);
+  border-color: var(--warning-border);
+}
+
+.tool-approval-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tool-approval-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.tool-approval-field input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.tool-approval-field input:focus {
+  outline: none;
+  border-color: var(--amber);
+}
+
+.tool-approval-cred-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tool-approval-remember {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.tool-approval-remember input {
+  margin: 0;
+  cursor: pointer;
+}
+
+.tool-approval-cred-link {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--amber);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.tool-approval-cred-link:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.tool-approval-cred-note {
+  font-size: 11px;
+  color: var(--text-muted);
 }
 
 /* ==========================================================================

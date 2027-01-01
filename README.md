@@ -5,18 +5,18 @@ Windows 桌面 AI 工作台，在一个窗口中聊天、编程、生图和浏�
 [![版本](https://img.shields.io/github/v/release/gylidianh/harness-gemini)](https://github.com/gylidianh/harness-gemini/releases/latest)
 ![Windows x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078d4)
 
-**[下载 2.1.5 安装包](https://github.com/gylidianh/harness-gemini/releases/download/v2.1.5/Harness-Gemini-2.1.5-win-x64.exe)** · **[浏览源码](app/)** · [版本说明](CHANGELOG.md) · [使用指南](docs/usage.md) · [开发说明](docs/development.md) · [常见问题](docs/faq.md)
+**[下载 2.1.7 安装包](https://github.com/gylidianh/harness-gemini/releases/download/v2.1.7/Harness-Gemini-2.1.7-win-x64.exe)** · **[浏览源码](app/)** · [版本说明](CHANGELOG.md) · [使用指南](docs/usage.md) · [开发说明](docs/development.md) · [常见问题](docs/faq.md)
 
 ![Harness Gemini 1.4.4 主界面](docs/images/home-1.4.4.png)
 
-## 2.1.5 更新
+## 2.1.7 更新
 
-- 新增只读 SSH/SFTP 远程目录扫描工具 `ssh_scan_files`：通过系统 OpenSSH `ssh -T -s sftp` 以纯二进制 SFTP v3 只读协议递归扫描远程服务器/云盘目录，获取现有文件清单、大小与修改时间（`mtimeMs`、`modifiedAt`、`modifiedLocal`、`timeZone`），支持深度、后缀、关键词、修改时间区间筛选与先排序后截断。
-- 严格只读且不执行任何远程 shell 命令，自动跳过远程符号链接，强制 `BatchMode=yes` 与 `StrictHostKeyChecking=yes`；在「仅在工作区编辑文件」及只读「聊天」模式下均可用。
-- 保留 `workspaceEditOnly` 全部硬性编辑边界：`run_command`、`computer_act`、外部 `write_file`/`download_file`、非只读本地外置脚本 / stdio MCP 与外部文件撤回继续禁止；`scan_files`、`copy_to_workspace`、`upload_file`、`scp_upload` 保持可用。
-- 同步更新提示词、工具描述、工具卡片中文名/摘要、权限弹层、完全访问确认弹窗及「设置 → 工作区」规则说明。
+- **「仅在工作区编辑文件」调整为「仅限制本地工作区修改，不限制修改云端文件」**：新增 `ssh_manage_files`（SFTP v3 读写/建目录/重命名/删除）、`ssh_download`（云端下载到本地工作目录内）与 `ssh_run_command`（远端云服务器命令执行），并加入防 SSH 回环连接本机地址护栏。
+- **支持 SSH 登录密码 / 私钥口令与云端 `sudo` 提权密码安全输入**：在审批卡片安全密码框中输入密码并可选「本次会话临时记住」（仅存内存不落盘、不进入对话历史与模型上下文、输出与日志全量脱敏、密码错误自动驱逐缓存）；零落盘本地 `SSH_ASKPASS` 桥接支持全部 5 个 SSH/SCP 工具并兼容特殊字符与中文密码。
+- 即使在「完全访问权限」下，需要 `sudo` 提权或密码登录 SSH 且尚未记忆密码时也会暂停弹出审批密码框；免密密钥与 `NOPASSWD` 可留空直接批准。
+- 保留本机侧全部硬性编辑边界：严禁本地工作目录外编辑/下载，本机 `run_command`、`computer_act`、非只读本地外置脚本 / stdio MCP 与外部文件撤回继续禁止；聊天模式继续保持只读。
 
-详见 [2.1.5 发布说明](docs/releases/2.1.5.md)。
+详见 [2.1.7 发布说明](docs/releases/2.1.7.md)。
 
 ## 功能
 
@@ -90,7 +90,7 @@ Windows 桌面 AI 工作台，在一个窗口中聊天、编程、生图和浏�
 
 ## 源码范围
 
-[app/](app/) 包含 2.1.5 的桌面端、服务端、手机页和前端源码；[app/ui/](app/ui/) 可重新生成界面。自建中继见 [relay-server/](relay-server/)。
+[app/](app/) 包含 2.1.7 的桌面端、服务端、手机页和前端源码；[app/ui/](app/ui/) 可重新生成界面。自建中继见 [relay-server/](relay-server/)。
 
 ## 贡献
 

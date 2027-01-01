@@ -12,6 +12,13 @@ import {
   parseTimeBound,
   statTimestamps,
 } from './scan-files.mjs';
+import {
+  applySshPasswordFlags,
+  buildSshAuthPrompt,
+  createSshAskpassSession,
+  detectSshAuthFailure,
+  redactSshSecrets,
+} from './ssh-auth.mjs';
 import { abortError, boundedString, checkAbort, HttpError, requireObject, waitForChildExit, workspacePath } from './util.mjs';
 
 export const DEFAULT_SSH_SCAN_DEPTH = 6;
@@ -248,6 +255,12 @@ export function normalizeSshScanArgs(args) {
     timeoutMs = clampInt(v, MIN_SSH_SCAN_TIMEOUT_MS, MAX_SSH_SCAN_TIMEOUT_MS);
   }
 
+  let passwordAuth = false;
+  if (args.passwordAuth !== undefined) {
+    if (typeof args.passwordAuth !== 'boolean') throw new HttpError(400, 'passwordAuth 必须是布尔值。');
+    passwordAuth = args.passwordAuth;
+  }
+
   return {
     host,
     displayHost,
@@ -255,6 +268,7 @@ export function normalizeSshScanArgs(args) {
     port,
     remotePath,
     identityFile,
+    passwordAuth,
     maxDepth,
     maxResults,
     maxVisited,
@@ -300,13 +314,15 @@ export function buildSshSftpArgs(normalized, identityAbsolute = '') {
   return args;
 }
 
-export function mapSshScanFailure(stderr, exitCode) {
+export function mapSshScanFailure(stderr, exitCode, { hasSshPassword = false } = {}) {
   const text = String(stderr ?? '').trim();
   if (/Host key verification failed|No .* host key is known|REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(text)) {
     return 'SSH 主机密钥校验失败：为安全起见已启用 StrictHostKeyChecking=yes，不会自动修改 known_hosts。请先在终端使用 ssh 连接该服务器确认指纹并写入 known_hosts 后重试。';
   }
   if (/Permission denied/i.test(text)) {
-    return 'SSH 认证被拒绝：ssh_scan_files 使用非交互批处理模式（BatchMode=yes），不支持输入密码。请配置 SSH 免密密钥或通过 identityFile 指定私钥文件。';
+    return hasSshPassword
+      ? 'SSH 认证被拒绝：提供的 SSH 登录密码或私钥口令不正确（或服务器拒绝密码认证）。请核对用户名/密码后重试，或配置 SSH 免密密钥。'
+      : 'SSH 认证被拒绝：ssh_scan_files 默认使用非交互密钥认证（BatchMode=yes）。如需密码登录或私钥口令，请重新调用并设置 passwordAuth: true，由用户在审批卡片的密码框中安全输入（切勿在聊天中发送明文密码），或通过 identityFile 指定免密私钥。';
   }
   if (/subsystem request failed/i.test(text)) {
     return '远程 SSH 服务器未启用 SFTP 子系统（subsystem request failed），无法以只读 SFTP 协议扫描目录。请检查服务器的 sshd_config（Subsystem sftp）。';
@@ -470,10 +486,13 @@ function attrsToTimestamps(attrs) {
 }
 
 class ReadOnlySftpClient {
-  constructor({ child, signal, terminate }) {
+  constructor({ child, signal, terminate, secrets = [], hasSshPassword = false, onClose = null }) {
     this.child = child;
     this.signal = signal;
     this.terminate = terminate;
+    this.secrets = Array.isArray(secrets) ? secrets.filter(Boolean) : [];
+    this.hasSshPassword = hasSshPassword === true;
+    this.onClose = typeof onClose === 'function' ? onClose : null;
     this.nextId = 1;
     this.pending = new Map();
     this.versionWaiter = null;
@@ -550,10 +569,13 @@ class ReadOnlySftpClient {
       return;
     }
     const exitCode = this.exitInfo?.exitCode ?? this.child.exitCode;
-    const message = this.stderr.trim() || (exitCode !== null && exitCode !== 0)
-      ? mapSshScanFailure(this.stderr, exitCode)
+    const cleanStderr = redactSshSecrets(this.stderr, this.secrets);
+    const message = cleanStderr.trim() || (exitCode !== null && exitCode !== 0)
+      ? mapSshScanFailure(cleanStderr, exitCode, { hasSshPassword: this.hasSshPassword })
       : 'SSH/SFTP 连接意外中断，未收到完整响应。';
-    this.failAll(new HttpError(502, message));
+    const err = new HttpError(502, redactSshSecrets(message, this.secrets));
+    if (detectSshAuthFailure(cleanStderr, exitCode)) err.sshAuthFailed = true;
+    this.failAll(err);
   }
 
   failAll(error) {
@@ -782,10 +804,15 @@ class ReadOnlySftpClient {
     if (this.child.exitCode === null && this.child.signalCode === null) {
       await this.stopProcess();
     }
+    if (this.onClose) {
+      const cleanup = this.onClose;
+      this.onClose = null;
+      await cleanup().catch(() => {});
+    }
   }
 }
 
-export async function planSshScanFiles(args, { workspace, approvalMode = 'ask', workspaceEditOnly = false } = {}) {
+export async function planSshScanFiles(args, { workspace, approvalMode = 'ask', workspaceEditOnly = false, sshAuthStatus = null } = {}) {
   const normalized = normalizeSshScanArgs(args);
   let identity = null;
   if (normalized.identityFile) {
@@ -793,13 +820,22 @@ export async function planSshScanFiles(args, { workspace, approvalMode = 'ask', 
     const idStat = await fs.stat(identity.absolute);
     if (!idStat.isFile()) throw new HttpError(400, 'identityFile 不是普通文件。');
   }
+  const sshAuthPrompt = buildSshAuthPrompt(normalized, { supportsSudoPassword: false, sshAuthStatus });
   const access = {
     allowExternal: false,
     ...(identity ? { allowIdentityExternal: approvalMode === 'full' || identity.external, expectedIdentity: identity.absolute } : {}),
     ...(workspaceEditOnly ? { workspaceEditOnly: true } : {}),
   };
-  if (approvalMode === 'full') {
-    return { requiresApproval: false, reason: '完全访问权限允许通过 SSH/SFTP 只读扫描远程目录。', access };
+  if (approvalMode === 'full' && !sshAuthPrompt.needsSshPassword) {
+    return { requiresApproval: false, reason: '完全访问权限允许通过 SSH/SFTP 只读扫描远程目录。', access, sshAuthPrompt };
+  }
+  if (sshAuthPrompt.needsSshPassword) {
+    return {
+      requiresApproval: true,
+      reason: '需要输入云端服务器 SSH 登录密码或私钥口令后才能扫描目录（免密可留空批准）。',
+      access,
+      sshAuthPrompt,
+    };
   }
   return {
     requiresApproval: true,
@@ -807,10 +843,11 @@ export async function planSshScanFiles(args, { workspace, approvalMode = 'ask', 
       ? '将读取工作目录之外的 SSH 私钥并通过 SSH/SFTP 只读扫描远程服务器目录，需要批准。'
       : '将通过 SSH/SFTP 登录远程服务器并只读扫描目录清单，需要批准。',
     access,
+    sshAuthPrompt,
   };
 }
 
-export async function executeSshScanFiles(args, { workspace, signal, access = {}, terminate = null, run = spawn, executable = null } = {}) {
+export async function executeSshScanFiles(args, { workspace, signal, access = {}, terminate = null, run = spawn, executable = null, sshCredentials = null } = {}) {
   checkAbort(signal);
   const filter = normalizeSshScanArgs(args);
 
@@ -829,7 +866,10 @@ export async function executeSshScanFiles(args, { workspace, signal, access = {}
   }
 
   const bin = executable ?? await resolveSshExecutable();
-  const sshArgs = buildSshSftpArgs(filter, identityAbsolute);
+  const sshPassword = typeof sshCredentials?.sshPassword === 'string' ? sshCredentials.sshPassword : '';
+  const hasSshPassword = sshPassword.length > 0;
+  const sshArgs = applySshPasswordFlags(buildSshSftpArgs(filter, identityAbsolute), hasSshPassword);
+  const askpass = hasSshPassword ? await createSshAskpassSession(sshPassword) : null;
   let child;
   try {
     child = run(bin, sshArgs, {
@@ -837,14 +877,23 @@ export async function executeSshScanFiles(args, { workspace, signal, access = {}
       windowsHide: true,
       detached: process.platform !== 'win32',
       stdio: ['pipe', 'pipe', 'pipe'],
+      ...(askpass ? { env: { ...process.env, ...askpass.env } } : {}),
     });
   } catch (error) {
+    await askpass?.cleanup?.();
     if (error?.code === 'ENOENT') throw new HttpError(501, '当前系统未找到 ssh 命令（Windows 请确保已安装 OpenSSH 客户端）。');
     throw error;
   }
 
   const deadline = Date.now() + filter.timeoutMs;
-  const client = new ReadOnlySftpClient({ child, signal, terminate });
+  const client = new ReadOnlySftpClient({
+    child,
+    signal,
+    terminate,
+    secrets: hasSshPassword ? [sshPassword] : [],
+    hasSshPassword,
+    onClose: askpass ? () => askpass.cleanup() : null,
+  });
 
   const needleLower = filter.nameContains.toLowerCase();
   const matchFullRel = filter.nameContains.includes('/') || filter.nameContains.includes('\\');
@@ -1065,6 +1114,6 @@ export function sshScanApprovalSummary(args, plan = {}) {
   if (access.expectedIdentity || args.identityFile) {
     lines.push(`私钥：${access.expectedIdentity ?? args.identityFile}`);
   }
-  lines.push('仅使用只读 SFTP 协议获取目录清单与修改时间，不执行远程 shell 命令，跳过符号链接；使用非交互密钥认证（BatchMode=yes）与严格主机密钥校验（StrictHostKeyChecking=yes）。');
+  lines.push('仅使用只读 SFTP 协议获取目录清单与修改时间，不执行远程 shell 命令，跳过符号链接；默认使用非交互密钥认证（BatchMode=yes）与严格主机密钥校验（StrictHostKeyChecking=yes），也支持在审批卡片中安全输入 SSH 登录密码。');
   return lines.join('\n');
 }
